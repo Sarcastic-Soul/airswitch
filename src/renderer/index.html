@@ -61,6 +61,7 @@
       <div class="setup-cam">
         <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
         <p id="frame-hint" class="frame-hint" aria-live="polite">Starting the camera…</p>
+        <p id="cam-info" class="note"></p>
       </div>
       <div class="setup-steps">
         <h1 id="setup-title">Getting ready</h1>
@@ -142,6 +143,12 @@
           <input type="range" id="set-step" min="0.8" max="3" step="0.1" value="1.5" /></label>
         <label class="field">Sensitivity: a breath must rise <output id="out-ratio">3.5</output>× faster than normal
           <input type="range" id="set-ratio" min="2" max="6" step="0.25" value="3.5" /></label>
+        <label class="field">Camera picture
+          <select id="set-camsize">
+            <option value="medium">960×540 (lighter, the default)</option>
+            <option value="large">1280×720 (sharper, more work for the computer)</option>
+          </select>
+          <span class="note">Takes effect the next time the camera turns on.</span></label>
         <label class="check"><input type="checkbox" id="set-readout" /><span>Read out each highlighted item</span></label>
         <label class="check"><input type="checkbox" id="set-hints" checked /><span>Speak setup hints</span></label>
         <label class="check"><input type="checkbox" id="set-sound" checked /><span>Tones on each choice</span></label>

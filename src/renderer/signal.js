@@ -11,6 +11,16 @@ import { toLine } from '../core/session-log.js';
 // trace's stable flag) and talking. No pulse, no face expressions.
 const REQUESTED = [MetricType.CHEST_BREATHING, MetricType.ABDOMEN_BREATHING, MetricType.BREATHING_RATE, MetricType.TALKING];
 const KEEP_MS = 30_000;
+const LOW_FRAME_RATE = 11; // ValidationCode.kFrameRateTooLow
+
+// Camera picture sizes the app asks for (16:9, native 30 fps on most webcams). Every
+// frame is copied from the page to the SDK, so the smaller one is about half the work.
+// Tested on a home recording: 960x540 gave 13 chest samples a second (720p: 15) and
+// breaths stood out just as clearly; 640x360 dropped to 3 a second, too few to use.
+export const CAMERA_SIZES = Object.freeze({
+  large: [1280, 720],
+  medium: [960, 540],
+});
 
 export const ERROR_TEXT = {
   [SmartSpectraErrorCode.kAuthenticationFailed]: 'The API key was not accepted. Check app/.env.',
@@ -41,6 +51,10 @@ export function createSignal(handlers) {
   let talking = false;
   let stopping = false;
   let logId = null;
+  /** @type {MediaStream | null} */
+  let stream = null;
+  /** @type {Array<[number, number]>} recent [time, validation code] */
+  let recentCodes = [];
   let traceSeen = false;
   /** @type {Array<{ t: number, v: number, rise: number, threshold: number, strength: number }>} */
   let trace = [];
@@ -84,6 +98,9 @@ export function createSignal(handlers) {
 
   function onValidation(code, tsUs, hint) {
     validationOk = code === 0;
+    const now = Date.now();
+    recentCodes.push([now, code]);
+    while (recentCodes.length && recentCodes[0][0] < now - 6000) recentCodes.shift();
     log({ k: 'v', at: Number(tsUs) / 1000, code, hint });
     handlers.onValidation?.({ ok: validationOk, code, hint });
   }
@@ -101,22 +118,30 @@ export function createSignal(handlers) {
      * @param {string} [o.apiKey]
      * @param {boolean} [o.telemetry]
      * @param {boolean} [o.saveLog]
+     * @param {keyof typeof CAMERA_SIZES} [o.size]
      */
-    async start({ mode: m, apiKey, telemetry = false, saveLog = false }) {
+    async start({ mode: m, apiKey, telemetry = false, saveLog = false, size = 'medium' }) {
       mode = m;
       stopping = false;
       validationOk = false;
       traceSeen = false;
       trace = [];
+      recentCodes = [];
       gate = createTalkingGate();
       sw = newSwitch();
       if (m !== 'camera') return;
       if (saveLog) {
         logId = (await window.airswitch.log.open()).id;
-        log({ k: 'meta', source: 'live', startedAt: new Date().toISOString(), sdkVersion: SmartSpectraSDK.version, ratio, maxPeak, polarity });
+        log({ k: 'meta', source: 'live', startedAt: new Date().toISOString(), sdkVersion: SmartSpectraSDK.version, ratio, maxPeak, polarity, size });
       }
+      // Open the camera ourselves so we choose the picture size; the SDK uses this stream.
+      const [width, height] = CAMERA_SIZES[size] ?? CAMERA_SIZES.medium;
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: 30 }, facingMode: 'user' },
+      });
+      handlers.onStream?.(stream);
       sdk = new SmartSpectraSDK({ apiKey, requestedMetrics: REQUESTED, enableTelemetry: !!telemetry });
-      sdk.on('streamAvailable', (s) => handlers.onStream?.(s));
+      sdk.useMediaStream(stream);
       sdk.on('metrics', onMetrics);
       sdk.on('validationStatus', onValidation);
       sdk.on('processingStatus', (status) => log({ k: 'p', at: Date.now(), status }));
@@ -132,6 +157,9 @@ export function createSignal(handlers) {
         // Already gone.
       }
       sdk = null;
+      // The app opened the camera, so the app closes it.
+      for (const track of stream?.getTracks() ?? []) track.stop();
+      stream = null;
       if (logId != null) {
         const id = logId;
         logId = null;
@@ -191,6 +219,22 @@ export function createSignal(handlers) {
       return validationOk;
     },
     snapshot: () => sw?.snapshot() ?? null,
+    /** Share of the last 6 s of SDK picture checks that said the frame rate was too low. */
+    lowFrameRateShare() {
+      if (recentCodes.length < 5) return 0;
+      return recentCodes.filter(([, c]) => c === LOW_FRAME_RATE).length / recentCodes.length;
+    },
+    /** Chest samples the SDK sent in the last 5 s, per second. */
+    sampleRate() {
+      const last = trace.at(-1)?.t;
+      if (last == null) return 0;
+      return trace.filter((p) => p.t > last - 5000).length / 5;
+    },
+    /** What the camera actually gave us. */
+    cameraInfo() {
+      const st = stream?.getVideoTracks()[0]?.getSettings();
+      return st ? { width: st.width, height: st.height, frameRate: st.frameRate } : null;
+    },
     trace: () => trace,
     options: () => sw?.options ?? null,
   };

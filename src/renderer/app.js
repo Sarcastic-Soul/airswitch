@@ -15,7 +15,7 @@ const DRILL_WINDOW_MS = 3000;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
-const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false };
+const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium' };
 const settings = (() => {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
@@ -120,6 +120,7 @@ const signal = createSignal({
   },
   onStream(stream) {
     $('preview').srcObject = stream;
+    watchCameraRate();
   },
   onError({ text, fatal }) {
     if (fatal) stopAll(text);
@@ -150,6 +151,7 @@ async function startCamera() {
       apiKey: config.apiKey,
       telemetry: $('opt-telemetry').checked,
       saveLog: $('opt-log').checked,
+      size: settings.cameraSize,
     });
   } catch (err) {
     await stopAll(err?.message ? `Could not start the camera: ${err.message}` : 'Could not start the camera.');
@@ -236,9 +238,33 @@ function setupHint(ok, hint) {
   }
 }
 
+// Frames the camera actually shows us, counted on the preview (setup screen only).
+let previewFrames = [];
+function watchCameraRate() {
+  const video = $('preview');
+  previewFrames = [];
+  if (!video.requestVideoFrameCallback) return;
+  const tick = (now) => {
+    previewFrames.push(now);
+    while (previewFrames.length && previewFrames[0] < now - 3000) previewFrames.shift();
+    if (video.srcObject) video.requestVideoFrameCallback(tick);
+  };
+  video.requestVideoFrameCallback(tick);
+}
+
+function cameraReadout() {
+  const cam = signal.cameraInfo();
+  if (!cam) return '';
+  const shown = previewFrames.length > 1 ? (previewFrames.length - 1) / ((previewFrames.at(-1) - previewFrames[0]) / 1000) : 0;
+  let text = `Camera ${cam.width}×${cam.height}, ${Math.round(shown || cam.frameRate || 0)} frames a second · breathing samples: ${signal.sampleRate().toFixed(0)} a second`;
+  if (signal.lowFrameRateShare() > 0.5) text += ' · the SDK says frames are arriving too slowly';
+  return text;
+}
+
 /** Called every frame while on the setup screen. */
 function setupProgress() {
   const s = state.setup;
+  $('cam-info').textContent = cameraReadout();
   if (s.phase === 'frame' && signal.validationOk) {
     if (signal.traceSeen) {
       s.phase = 'learn';
@@ -248,6 +274,8 @@ function setupProgress() {
     } else {
       setStep('step-frame', 'active', 'Picture is good. Waiting for the breathing signal to start…');
     }
+  } else if (s.phase === 'frame') {
+    setStep('step-frame', 'active', 'Sit back so the camera sees your face and chest. Even light from the front.');
   }
   if (s.phase === 'learn') {
     const snap = signal.snapshot();
@@ -652,6 +680,7 @@ function openSettings() {
   $('set-hints').checked = settings.hints;
   $('set-sound').checked = settings.sound;
   $('set-night').checked = settings.night;
+  $('set-camsize').value = settings.cameraSize;
   $('settings').showModal();
 }
 
@@ -682,6 +711,10 @@ function bindSettings() {
       applyTheme();
     });
   }
+  $('set-camsize').addEventListener('change', (e) => {
+    settings.cameraSize = e.target.value;
+    saveSettings();
+  });
   $('set-flip').addEventListener('click', () => {
     settings.polarity = -signal.polarity;
     signal.setPolarity(settings.polarity);
@@ -710,7 +743,7 @@ function frame() {
   if (state.signalView) {
     drawSignal($('signal-canvas'), trace, { selects: state.selects });
     $('sv-stats').textContent = snap
-      ? `Switch ${snap.state} · fires at ${signal.ratio}× normal rise · trace direction ${signal.polarity > 0 ? '+' : '−'} · learned ${(snap.learnedMs / 1000).toFixed(0)} s`
+      ? `${cameraReadout()} · switch ${snap.state} · fires at ${signal.ratio}× normal rise · trace direction ${signal.polarity > 0 ? '+' : '−'} · learned ${(snap.learnedMs / 1000).toFixed(0)} s`
       : '';
   }
   if (state.screen === 'setup') setupProgress();

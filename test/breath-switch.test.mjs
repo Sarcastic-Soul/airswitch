@@ -64,9 +64,52 @@ test('each deliberate sharp breath selects once', () => {
 test('a long run of smaller gestures does not push the threshold out of reach', () => {
   // Regression: the start of each gesture used to leak into the baseline and the
   // threshold crept up until later gestures were missed.
+  // Checked with the original 0.6 s window, where depth 2.2 sits just above the line.
+  // (With longer windows the fixed-rhythm synthetic breathing beats against the 4 s
+  // gestures, which moves the threshold a little; real breathing doesn't do that.)
   const gestures = Array.from({ length: 20 }, (_, i) => 30 + i * 4);
-  const selects = run(synth({ seconds: 120, gestures, depth: 2.2 })).filter((e) => e.type === 'select');
-  assert.equal(selects.length, 20);
+  const narrow = run(synth({ seconds: 120, gestures, depth: 2.2 }), createBreathSwitch({ riseWindowMs: 600 }));
+  assert.equal(narrow.filter((e) => e.type === 'select').length, 20);
+  const wide = run(synth({ seconds: 120, gestures, depth: 2.5 }));
+  assert.equal(wide.filter((e) => e.type === 'select').length, 20);
+});
+
+test('a gesture far bigger than a deliberate breath is blocked as too big', () => {
+  const events = run(synth({ seconds: 50, gestures: [30, 40], depth: 12 }), createBreathSwitch({ maxPeakRatio: 12 }));
+  const blocked = events.filter((e) => e.type === 'suppressed');
+  assert.equal(events.filter((e) => e.type === 'select').length, 0);
+  assert.deepEqual(
+    blocked.map((e) => e.reason),
+    ['too-big', 'too-big'],
+  );
+});
+
+test('a select reports when the breath crossed the line, not when it was decided', () => {
+  const t0 = 1_700_000_000_000;
+  const sw = createBreathSwitch();
+  let decidedAt = null;
+  let select = null;
+  for (const [t, v] of synth({ seconds: 36, gestures: [30] })) {
+    for (const e of sw.push(t, v)) {
+      if (e.type === 'select') {
+        select = e;
+        decidedAt = t;
+      }
+    }
+  }
+  assert.ok(select, 'no select');
+  assert.ok(decidedAt > select.t, 'decided after the crossing');
+  assert.ok((select.t - t0) / 1000 - 30 < 0.6, 'crossing time is early in the breath');
+});
+
+test('talking that starts while a breath is being decided blocks it', () => {
+  const t0 = 1_700_000_000_000;
+  const talkFrom = t0 + 30_300; // just after the crossing, before the decision
+  const events = run(synth({ seconds: 36, gestures: [30] }), createBreathSwitch(), (t) => ({
+    suppress: t >= talkFrom && t < talkFrom + 500 ? 'talking' : null,
+  }));
+  assert.equal(events.filter((e) => e.type === 'select').length, 0);
+  assert.equal(events.find((e) => e.type === 'suppressed')?.reason, 'talking');
 });
 
 test('works the same whatever the trace scale and offset', () => {

@@ -6,7 +6,7 @@ import { rowsFor } from './pages.js';
 import { createScanner } from '../core/scanner.js';
 import { appendWords, appendChar, completeWord, deleteChar, deleteWord, predict, forSpeech } from '../core/composer.js';
 import { makePromptTimes, scoreDrill } from '../core/drill.js';
-import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO } from '../core/calibrate.js';
+import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO, DEFAULT_MAX_PEAK } from '../core/calibrate.js';
 
 const $ = (id) => document.getElementById(id);
 const CONFIRM_MS = 4000;
@@ -15,7 +15,7 @@ const DRILL_WINDOW_MS = 3000;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
-const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, polarity: 1, readout: false, hints: true, sound: true, night: false };
+const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false };
 const settings = (() => {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
@@ -98,7 +98,8 @@ const signal = createSignal({
       else if (!state.paused) setSwitchStatus('ready', readyText());
     } else if (ev.type === 'suppressed') {
       if (state.switchState !== 'paused') {
-        setSwitchStatus('blocked', ev.reason === 'talking' ? 'Talking · switch held' : 'Picture unclear · switch held');
+        const why = { talking: 'Talking · switch held', 'too-big': 'Big movement · ignored' }[ev.reason] ?? 'Picture unclear · switch held';
+        setSwitchStatus('blocked', why);
         setTimeout(() => {
           if (state.switchState === 'blocked' && !signal.talking) setSwitchStatus('ready', readyText());
         }, 1500);
@@ -125,6 +126,7 @@ const signal = createSignal({
   },
 });
 signal.setRatio(settings.ratio);
+signal.setMaxPeak(settings.maxPeak);
 signal.setPolarity(settings.polarity);
 
 // ---------- start / stop ----------
@@ -142,6 +144,7 @@ async function startCamera() {
     setCamera(true);
     setSwitchStatus('learning', 'Getting ready');
     signal.setRatio(settings.ratio);
+    signal.setMaxPeak(settings.maxPeak);
     await signal.start({
       mode: 'camera',
       apiKey: config.apiKey,
@@ -263,6 +266,7 @@ function startCalibration() {
   setStep('step-calib', 'active', 'Take a quick, deep breath in now. Then breathe out normally.');
   setSwitchStatus('ready', 'Practice breaths');
   signal.setRatio(CALIBRATION_RATIO);
+  signal.setMaxPeak(Infinity); // a big practice breath must not be thrown away
   speakHint('Now take a quick, deep breath in.', true);
 }
 
@@ -291,12 +295,15 @@ function finishCalibration(skipped) {
   let message;
   if (skipped) {
     signal.setRatio(settings.ratio);
+    signal.setMaxPeak(settings.maxPeak);
     message = `Using the saved sensitivity (${settings.ratio}×).`;
   } else {
-    const { ratio, typical, ok } = ratioFromPeaks(s.peaks);
+    const { ratio, maxPeak, typical, ok } = ratioFromPeaks(s.peaks);
     settings.ratio = ratio;
+    settings.maxPeak = maxPeak;
     saveSettings();
     signal.setRatio(ratio);
+    signal.setMaxPeak(maxPeak);
     message = ok
       ? `Your quick breaths were about ${typical.toFixed(1)}× faster than normal breathing. The switch will fire at ${ratio}×.`
       : `Your quick breaths were only about ${typical == null ? '?' : typical.toFixed(1)}× faster than normal breathing, so the switch is set as sensitive as it goes (${ratio}×). Try bigger breaths, or move the camera closer.`;

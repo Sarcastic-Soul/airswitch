@@ -80,15 +80,17 @@ The test plan is in [docs/RECORDING.md](docs/RECORDING.md).
 The SDK's chest trace (`breathing.upperTrace`, about 13 to 29 samples a second) has no fixed
 scale, so the switch only compares you with yourself:
 
-1. For each sample it measures the **rise**: how far the trace climbed in the last 0.6 s.
+1. For each sample it measures the **rise**: how far the trace climbed in the last 0.9 s.
 2. It learns your **normal rise** from quiet breathing (a high percentile of the last 30 s of
    quiet time). Deliberate breaths, the second before them, and talking are kept out.
-3. A **select** fires when the rise passes a set multiple of your normal rise, then the switch
-   rests for 1.2 s. The three practice breaths set that multiple at about half of your own
-   deliberate breath (between 2.5 and 6; 3.5 if you skip them).
-4. While the SDK says you are talking, or the picture is not usable, a would-be select is
-   **blocked** instead.
-5. A select lands a little after the breath starts, so the board picks what was highlighted
+3. When the rise passes a set multiple of your normal rise, the switch watches the breath for
+   up to 0.7 s while it peaks, then decides. The three practice breaths set that multiple at
+   about half of your own deliberate breath (between 2.5 and 6; 3.5 if you skip them).
+4. A would-be select is **blocked** if, during that time, the SDK says you are talking (or did
+   in the last 2 s), the picture is not usable, or the movement is far bigger than your
+   practice breaths (drinking, coughing, shifting in the seat).
+5. After a select the switch rests for 1.2 s.
+6. A select lands a little after the breath starts, so the board picks what was highlighted
    a quarter of a second before the select, not what is highlighted when it arrives.
 
 ## Speech

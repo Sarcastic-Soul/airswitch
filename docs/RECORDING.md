@@ -37,7 +37,9 @@ npm run analyse -- recordings/recording.jsonl
 ```
 
 If your first deliberate breath was not at 0:40 exactly, pass the real time:
-`npm run analyse -- recordings/recording.jsonl --start 43.5`.
+`npm run analyse -- recordings/recording.jsonl --start 43.5`. If you counted instead of
+following a beep, your spacing may drift; pass the real spacing too, e.g. `--every 4.24`
+(read it off the chart: time from the first to the last big breath, divided by 19).
 Open the `.html` chart it writes to see every breath, the threshold and every select.
 
 ## Option B: live in the app, marking each breath with the M key

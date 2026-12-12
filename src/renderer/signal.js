@@ -36,6 +36,7 @@ export function createSignal(handlers) {
   let mode = 'off';
   let polarity = 1;
   let ratio = 3.5;
+  let maxPeak = 12;
   let validationOk = false;
   let talking = false;
   let stopping = false;
@@ -48,7 +49,7 @@ export function createSignal(handlers) {
     if (logId != null) window.airswitch.log.append(logId, toLine(entry));
   };
 
-  const newSwitch = () => createBreathSwitch({ ratio, polarity });
+  const newSwitch = () => createBreathSwitch({ ratio, polarity, maxPeakRatio: maxPeak });
 
   function onMetrics(buf, tsUs) {
     if (stopping) return;
@@ -112,7 +113,7 @@ export function createSignal(handlers) {
       if (m !== 'camera') return;
       if (saveLog) {
         logId = (await window.airswitch.log.open()).id;
-        log({ k: 'meta', source: 'live', startedAt: new Date().toISOString(), sdkVersion: SmartSpectraSDK.version, ratio, polarity });
+        log({ k: 'meta', source: 'live', startedAt: new Date().toISOString(), sdkVersion: SmartSpectraSDK.version, ratio, maxPeak, polarity });
       }
       sdk = new SmartSpectraSDK({ apiKey, requestedMetrics: REQUESTED, enableTelemetry: !!telemetry });
       sdk.on('streamAvailable', (s) => handlers.onStream?.(s));
@@ -155,6 +156,13 @@ export function createSignal(handlers) {
       ratio = r;
       sw?.setRatio(r);
       log({ k: 'cfg', at: Date.now(), ratio: r });
+    },
+
+    /** Gestures peaking above this many times the normal rise are ignored (Infinity: no limit). */
+    setMaxPeak(r) {
+      maxPeak = r;
+      sw?.setMaxPeakRatio(r);
+      log({ k: 'cfg', at: Date.now(), maxPeak: Number.isFinite(r) ? r : null });
     },
 
     setPolarity(p) {

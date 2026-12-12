@@ -1,6 +1,7 @@
 // Score a session log against the recording plan and draw it.
-// Usage: npm run analyse -- <log.jsonl> [--start S] [--ratio N] [--polarity auto|1|-1] [--no-talking] [--tolerance S]
+// Usage: npm run analyse -- <log.jsonl> [--start S] [--every S] [--ratio N] [--polarity auto|1|-1] [--no-talking] [--tolerance S]
 //   --start      seconds into the video when the first deliberate breath happened (default 40)
+//   --every      seconds between deliberate breaths, if you counted rather than followed a beep (default 4)
 //   --ratio      how many times bigger than a normal rise a select needs (default 3.5)
 //   --polarity   auto tries both directions and keeps the better one
 // Writes <log>.html next to the log with the trace, rise vs threshold, and every select.
@@ -12,12 +13,13 @@ import { parseArgs } from './lib/common.mjs';
 const { positional, flags } = parseArgs(process.argv.slice(2));
 const logPath = positional[0];
 if (!logPath) {
-  console.error('Usage: npm run analyse -- <log.jsonl> [--start S] [--ratio N] [--polarity auto|1|-1] [--no-talking]');
+  console.error('Usage: npm run analyse -- <log.jsonl> [--start S] [--every S] [--ratio N] [--polarity auto|1|-1] [--no-talking]');
   process.exit(2);
 }
 
 const entries = parseSessionLog(await readFile(logPath, 'utf8'));
 const gestureStartS = flags.start != null ? Number(flags.start) : undefined;
+const protocol = flags.every != null ? { ...DEFAULT_PROTOCOL, gestureIntervalS: Number(flags.every) } : DEFAULT_PROTOCOL;
 const toleranceS = flags.tolerance != null ? Number(flags.tolerance) : 1.5;
 const switchBase = flags.ratio != null ? { ratio: Number(flags.ratio) } : {};
 const useTalking = !flags['no-talking'];
@@ -25,7 +27,7 @@ const useTalking = !flags['no-talking'];
 const polarities = flags.polarity === '1' ? [1] : flags.polarity === '-1' ? [-1] : [1, -1];
 const runs = polarities.map((polarity) => {
   const replay = replaySession(entries, { switchOptions: { ...switchBase, polarity }, useTalking });
-  return { polarity, replay, score: scoreReplay(replay, DEFAULT_PROTOCOL, { toleranceS, gestureStartS }) };
+  return { polarity, replay, score: scoreReplay(replay, protocol, { toleranceS, gestureStartS }) };
 });
 const best = runs.reduce((a, b) => (b.score.hits - b.score.falsePresses > a.score.hits - a.score.falsePresses ? b : a));
 
@@ -45,7 +47,7 @@ for (const r of runs) {
 const s = best.score;
 console.log('');
 console.log(`Switch ready at: ${fmt(s.readyAtS, 1)} s`);
-console.log(`Ground truth: ${s.usingMarks ? 'key-press marks' : `recording plan (first breath at ${gestureStartS ?? DEFAULT_PROTOCOL.gestureStartS} s, every ${DEFAULT_PROTOCOL.gestureIntervalS} s)`}`);
+console.log(`Ground truth: ${s.usingMarks ? 'key-press marks' : `recording plan (first breath at ${gestureStartS ?? DEFAULT_PROTOCOL.gestureStartS} s, every ${protocol.gestureIntervalS} s)`}`);
 console.log(`Hit rate: ${s.hits}/${s.expectedCount} = ${fmt((s.hitRate ?? 0) * 100, 0)}%   (go/no-go bar: 85%)`);
 console.log(`False presses: ${s.falsePresses}, ${fmt(s.falsePerMin)} per armed minute   (bar: under 1 per minute)`);
 console.log(`Median delay after the expected time: ${fmt(s.medianOffsetS)} s`);
@@ -87,14 +89,14 @@ function renderHtml(run, { logPath: name, gestureStartS: start }) {
   const tracePath = path(trace.map((p, i) => [x(p.s), y1(vs[i])]));
   const risePath = path(trace.map((p) => [x(p.s), y2(p.rise)]));
   const thrPath = path(trace.filter((p) => Number.isFinite(p.threshold)).map((p) => [x(p.s), y2(p.threshold)]));
-  const proto = start == null ? DEFAULT_PROTOCOL : { ...DEFAULT_PROTOCOL, gestureStartS: start };
+  const proto = start == null ? protocol : { ...protocol, gestureStartS: start };
   const expected = run.replay.marks.length ? run.replay.marks : expectedGestureTimes(proto);
   const shade = DEFAULT_PROTOCOL.segments
     .map((seg, i) => `<rect x="${x(seg.fromS)}" y="0" width="${x(seg.toS) - x(seg.fromS)}" height="${H1 + H2}" fill="${i % 2 ? '#f4f1ea' : '#fbfaf6'}"/><text x="${x(seg.fromS) + 4}" y="14" class="seg">${seg.name}</text>`)
     .join('');
   const exp = expected.map((e) => `<line x1="${x(e)}" x2="${x(e)}" y1="20" y2="${H1 + H2}" class="exp"/>`).join('');
   const marks = events
-    .filter((e) => e.type !== 'ready')
+    .filter((e) => e.type === 'select' || e.type === 'suppressed')
     .map((e) => `<circle cx="${x(e.s)}" cy="${H1 + 12}" r="5" class="${e.type}"><title>${e.type} at ${e.s.toFixed(2)} s, strength ${e.strength.toFixed(2)}${e.reason ? ` (${e.reason})` : ''}</title></circle>`)
     .join('');
   const ready = events.find((e) => e.type === 'ready');

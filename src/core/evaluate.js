@@ -61,9 +61,9 @@ export function matchGestures(detected, expected, toleranceS = 1.5) {
  * @param {boolean} [opts.useTalking=true]   block selects while talking
  * @param {boolean} [opts.useValidation=true] block selects while the SDK reports a framing problem
  */
-export function replaySession(entries, { switchOptions = {}, useTalking = true, useValidation = true } = {}) {
+export function replaySession(entries, { switchOptions = {}, useTalking = true, useValidation = true, talkingBridgeMs } = {}) {
   const sw = createBreathSwitch(switchOptions);
-  const talking = createTalkingGate();
+  const talking = createTalkingGate(talkingBridgeMs == null ? {} : { bridgeMs: talkingBridgeMs });
   let validationOk = true;
 
   // Time zero = the earliest SDK timestamp in the log (the first video frame for video files).

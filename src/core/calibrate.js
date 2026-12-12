@@ -4,22 +4,26 @@
 // peak rise as a multiple of the person's normal rise (`peakRatio`). We set the
 // select threshold at a share of their typical deliberate breath, so a slightly
 // weaker breath later still counts, but normal breathing stays well below.
+// The same breaths set the "too big" limit: movements, coughs and drinking peak far
+// above a deliberate breath (in a home test, 13-50x normal against 4-7x for breaths).
 
 import { median } from './stats.js';
 
 export const CALIBRATION_RATIO = 2.2;
 export const DEFAULT_RATIO = 3.5;
+export const DEFAULT_MAX_PEAK = 12;
 
 /**
  * @param {number[]} peakRatios from `gestureEnd` events
- * @param {{ share?: number, min?: number, max?: number }} [opts]
- * @returns {{ ratio: number, typical: number | null, ok: boolean }}
+ * @param {{ share?: number, min?: number, max?: number, bigFactor?: number }} [opts]
+ * @returns {{ ratio: number, maxPeak: number, typical: number | null, ok: boolean }}
  */
-export function ratioFromPeaks(peakRatios, { share = 0.55, min = 2.5, max = 6 } = {}) {
+export function ratioFromPeaks(peakRatios, { share = 0.55, min = 2.5, max = 6, bigFactor = 2.2 } = {}) {
   const good = peakRatios.filter((r) => Number.isFinite(r) && r > 0);
-  if (good.length === 0) return { ratio: DEFAULT_RATIO, typical: null, ok: false };
+  if (good.length === 0) return { ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, typical: null, ok: false };
   const typical = median(good);
   const ratio = Math.min(max, Math.max(min, typical * share));
+  const maxPeak = Math.round(Math.min(20, Math.max(8, typical * bigFactor)));
   // If their deliberate breath is barely bigger than normal breathing, warn the helper.
-  return { ratio: Math.round(ratio * 4) / 4, typical, ok: typical >= min / share };
+  return { ratio: Math.round(ratio * 4) / 4, maxPeak, typical, ok: typical >= min / share };
 }

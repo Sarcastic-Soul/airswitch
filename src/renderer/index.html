@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' blob: data:"
+    />
+    <title>AirSwitch · signal test bench</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <h1>AirSwitch <span class="muted">signal test bench</span></h1>
+      <span id="camera-pill" class="pill off" role="status" aria-live="polite">Camera off</span>
+    </header>
+
+    <main>
+      <!-- Consent: nothing starts until the button is pressed. -->
+      <section id="consent" class="panel" aria-labelledby="consent-title">
+        <h2 id="consent-title">Before the camera turns on</h2>
+        <ul class="facts">
+          <li>The camera stays off until you press <strong>Turn on camera</strong>. <strong>Stop</strong> or <kbd>Esc</kbd> turns it off.</li>
+          <li>The Presage SmartSpectra SDK reads your breathing from the video on this computer. Video frames are never saved or uploaded.</li>
+          <li>The SDK contacts Presage to check the API key.</li>
+          <li>This is a test tool for a breath switch. It is not a medical device and makes no health readings.</li>
+        </ul>
+
+        <fieldset>
+          <legend>Options</legend>
+          <label class="check">
+            <input type="checkbox" id="opt-log" />
+            <span>Save a metrics log for testing (breathing trace and talking only, no video) to <code id="rec-dir">app/recordings</code></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="opt-telemetry" />
+            <span>Send the SDK's usage reports to Presage (off by default; never video or readings, but can include device details)</span>
+          </label>
+        </fieldset>
+
+        <p id="key-status" class="note" hidden></p>
+        <div class="actions">
+          <button id="btn-start" class="primary" type="button">Turn on camera</button>
+        </div>
+        <p id="start-error" class="error" role="alert" hidden></p>
+      </section>
+
+      <!-- Live session. -->
+      <section id="session" class="session" hidden aria-label="Live session">
+        <div class="col-left">
+          <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
+          <p id="validation" class="validation" aria-live="polite">Starting camera…</p>
+          <p id="talking" class="talking" hidden>Talking: switch paused</p>
+          <dl class="stats">
+            <div><dt>Switch</dt><dd id="st-state">warming up</dd></div>
+            <div><dt>Selects</dt><dd id="st-selects">0</dd></div>
+            <div><dt>Blocked</dt><dd id="st-blocked">0</dd></div>
+            <div><dt>Marks (M)</dt><dd id="st-marks">0</dd></div>
+            <div><dt>Trace rate</dt><dd id="st-rate">-</dd></div>
+            <div><dt>Breathing</dt><dd id="st-bpm">-</dd></div>
+          </dl>
+        </div>
+
+        <div class="col-right">
+          <div id="select-flash" class="flash" aria-live="assertive"></div>
+          <h2 class="small">Chest trace, last 20 s</h2>
+          <canvas id="trace" width="900" height="220" aria-label="Chest breathing trace"></canvas>
+          <h2 class="small">Rise against the select threshold</h2>
+          <canvas id="strength" width="900" height="120" aria-label="Rise against threshold"></canvas>
+
+          <div class="controls">
+            <label>Sensitivity: needs a rise
+              <input type="range" id="ratio" min="2" max="6" step="0.25" value="3.5" />
+              <output id="ratio-out">3.5</output>× a normal breath
+            </label>
+            <button id="btn-polarity" type="button">Flip trace direction</button>
+            <button id="btn-stop" class="danger" type="button">Stop camera</button>
+          </div>
+          <p class="note">
+            Keys: <kbd>M</kbd> mark "I just did a deliberate breath" (used to score the test) ·
+            <kbd>Space</kbd> test the select feedback by hand · <kbd>Esc</kbd> stop.
+          </p>
+          <p id="log-status" class="note" hidden></p>
+          <p id="session-error" class="error" role="alert" hidden></p>
+          <h2 class="small">Events</h2>
+          <ol id="events" class="events" reversed></ol>
+        </div>
+      </section>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

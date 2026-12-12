@@ -1,0 +1,34 @@
+{
+  "name": "airswitch",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Camera-only breath switch: a deliberate breath, seen by the Presage SmartSpectra SDK, works like a sip-and-puff switch.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/main/main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "start:debug": "node build.mjs && electron . --debug",
+    "test": "node --test",
+    "cameras": "node scripts/cameras.mjs",
+    "readiness": "node scripts/readiness.mjs",
+    "probe:video": "node scripts/probe-video.mjs",
+    "analyse": "node scripts/analyse.mjs"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "3.5.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "esbuild": "0.28.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "koffi@2.16.4": true,
+    "protobufjs@7.6.6": true
+  }
+}

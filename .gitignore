@@ -1,0 +1,14 @@
+node_modules/
+dist/
+out/
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Local test data (session logs and videos of you)
+recordings/
+*.mp4
+*.webm
+*.mkv

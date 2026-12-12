@@ -1,0 +1,212 @@
+// Breath switch: turns the SmartSpectra chest trace into discrete "select" events.
+//
+// Idea: a deliberate, sharp in-breath makes the chest trace rise much faster than
+// normal breathing does. For every sample we measure the "rise" (how far the trace
+// climbed above its lowest point in the last `riseWindowMs`) and compare it with
+// the user's own normal rises (a high percentile of recent rises while idle).
+// The trace has no fixed scale, so everything is relative to the user.
+//
+// Pure and synchronous: no SDK, no DOM. Tune it with recorded sessions.
+
+import { percentile } from './stats.js';
+
+/**
+ * @typedef {object} BreathSwitchOptions
+ * @property {number} [riseWindowMs=600]       look-back window for measuring a rise
+ * @property {number} [baselineWindowMs=30000] how much quiet history (not wall time) sets the normal rise
+ * @property {number} [baselinePercentile=90]  which percentile of quiet rises counts as "normal"
+ * @property {number} [ratio=3.5]              a select needs a rise this many times the normal rise
+ * @property {number} [minBaselineMs=10000]    quiet history needed before the switch is armed
+ * @property {number} [cooldownMs=1500]        after a select/suppressed gesture, extra time kept out of the baseline
+ * @property {number} [pendingMs=1000]         quiet samples wait this long before joining the baseline; a select
+ *                                             in that time drops them (they were the start of the gesture)
+ * @property {number} [baselineMaxStrength=0.6] samples above this share of the threshold never join the baseline
+ * @property {number} [refractoryMs=1200]      dead time after a select
+ * @property {number} [rearmFraction=0.4]      rise must fall below this share of the threshold to re-arm
+ * @property {number} [polarity=1]             set to -1 if an in-breath makes the trace go down
+ * @property {number} [scaleRefreshMs=250]     how often the normal rise is recomputed
+ */
+
+/**
+ * @typedef {{ type: 'ready', t: number }
+ *   | { type: 'select', t: number, strength: number }
+ *   | { type: 'suppressed', t: number, strength: number, reason: string }} SwitchEvent
+ */
+
+/**
+ * @typedef {object} SwitchSnapshot
+ * @property {number | null} t
+ * @property {number} rise       current rise, in trace units
+ * @property {number} scale      normal rise, in trace units (NaN while warming)
+ * @property {number} threshold  rise needed for a select (NaN while warming)
+ * @property {number} strength   rise / threshold (0 while warming)
+ * @property {'warming' | 'armed' | 'refractory'} state
+ */
+
+const DEFAULTS = Object.freeze({
+  riseWindowMs: 600,
+  baselineWindowMs: 30_000,
+  baselinePercentile: 90,
+  ratio: 3.5,
+  minBaselineMs: 10_000,
+  cooldownMs: 1_500,
+  pendingMs: 1_000,
+  baselineMaxStrength: 0.6,
+  refractoryMs: 1_200,
+  rearmFraction: 0.4,
+  polarity: 1,
+  scaleRefreshMs: 250,
+});
+
+/**
+ * @param {BreathSwitchOptions} [options]
+ */
+export function createBreathSwitch(options = {}) {
+  const opts = { ...DEFAULTS, ...options };
+
+  /** @type {Array<[number, number]>} recent [t, v] for the rise window */
+  let window = [];
+  /** @type {Array<[number, number]>} quiet [durationMs, rise] history for the baseline */
+  let baseline = [];
+  let quietMs = 0;
+  /** @type {Array<[number, number, number]>} [t, durationMs, rise] waiting to join the baseline */
+  let pending = [];
+  let lastT = null;
+  let cooldownUntil = -Infinity;
+  let scale = Number.NaN;
+  let scaleAt = -Infinity;
+  /** @type {'warming' | 'armed' | 'refractory'} */
+  let state = 'warming';
+  let refractoryUntil = -Infinity;
+  /** @type {SwitchSnapshot} */
+  let snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state };
+
+  function refreshScale(t) {
+    if (t - scaleAt < opts.scaleRefreshMs) return;
+    scaleAt = t;
+    scale = percentile(
+      baseline.map(([, r]) => r),
+      opts.baselinePercentile,
+    );
+  }
+
+  /**
+   * Feed one chest-trace sample.
+   * @param {number} t sample time in ms (must increase; repeats are ignored)
+   * @param {number} value raw trace value
+   * @param {{ suppress?: string | null }} [ctx] a reason to block selects right now (talking, bad framing)
+   * @returns {SwitchEvent[]}
+   */
+  function push(t, value, ctx = {}) {
+    if (!Number.isFinite(t) || !Number.isFinite(value)) return [];
+    if (lastT != null && t <= lastT) return [];
+    // Cap the step so a gap in the stream doesn't count as lots of quiet time.
+    const dt = lastT == null ? 0 : Math.min(t - lastT, 200);
+    lastT = t;
+
+    const v = opts.polarity * value;
+    window.push([t, v]);
+    const cutoff = t - opts.riseWindowMs;
+    while (window.length > 1 && window[0][0] < cutoff) window.shift();
+    let low = v;
+    for (const [, wv] of window) if (wv < low) low = wv;
+    const rise = v - low;
+
+    const suppress = ctx.suppress ?? null;
+    /** @type {SwitchEvent[]} */
+    const events = [];
+
+    refreshScale(t);
+    const usable = Number.isFinite(scale) && scale > 0;
+    const threshold = usable ? opts.ratio * scale : Number.NaN;
+    const strength = usable ? rise / threshold : 0;
+
+    if (state === 'warming' && usable && quietMs >= opts.minBaselineMs) {
+      state = 'armed';
+      events.push({ type: 'ready', t });
+    }
+
+    if (state === 'refractory' && t >= refractoryUntil && strength < opts.rearmFraction) {
+      state = 'armed';
+    }
+
+    if (state === 'armed' && strength >= 1) {
+      events.push(
+        suppress
+          ? { type: 'suppressed', t, strength, reason: suppress }
+          : { type: 'select', t, strength },
+      );
+      state = 'refractory';
+      refractoryUntil = t + opts.refractoryMs;
+      cooldownUntil = refractoryUntil + opts.cooldownMs;
+      pending = [];
+    }
+
+    // Only quiet, unsuppressed moments teach the switch what "normal" looks like,
+    // so deliberate breaths (and the settling after them) and talking don't skew it.
+    // The history is a fixed amount of quiet time, not a wall-clock window, so a run
+    // of gestures can't drain it and collapse the threshold.
+    const quiet =
+      t >= cooldownUntil &&
+      state !== 'refractory' &&
+      !suppress &&
+      (state === 'warming' || strength < opts.baselineMaxStrength);
+    if (quiet && dt > 0) pending.push([t, dt, rise]);
+    while (pending.length && t - pending[0][0] >= opts.pendingMs) {
+      const [, pdt, prise] = pending.shift();
+      baseline.push([pdt, prise]);
+      quietMs += pdt;
+      while (baseline.length > 1 && quietMs - baseline[0][0] >= opts.baselineWindowMs) {
+        quietMs -= baseline.shift()[0];
+      }
+    }
+
+    snap = { t, rise, scale, threshold, strength, state };
+    return events;
+  }
+
+  function reset() {
+    window = [];
+    baseline = [];
+    quietMs = 0;
+    pending = [];
+    lastT = null;
+    cooldownUntil = -Infinity;
+    scale = Number.NaN;
+    scaleAt = -Infinity;
+    state = 'warming';
+    refractoryUntil = -Infinity;
+    snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state };
+  }
+
+  return {
+    push,
+    reset,
+    /** @returns {SwitchSnapshot} */
+    snapshot: () => snap,
+    /** Change how sensitive the switch is without losing what it has learned. @param {number} ratio */
+    setRatio(ratio) {
+      if (Number.isFinite(ratio) && ratio > 0) opts.ratio = ratio;
+    },
+    get options() {
+      return { ...opts };
+    },
+  };
+}
+
+/**
+ * Talking flickers on and off; treat it as active until `bridgeMs` after the
+ * last "talking" sample so short gaps between words don't re-enable the switch.
+ * @param {{ bridgeMs?: number }} [options]
+ */
+export function createTalkingGate({ bridgeMs = 600 } = {}) {
+  let lastTalkT = -Infinity;
+  return {
+    /** @param {number} t @param {boolean} detected */
+    update(t, detected) {
+      if (detected && t > lastTalkT) lastTalkT = t;
+    },
+    /** @param {number} t */
+    isActive: (t) => t - lastTalkT <= bridgeMs,
+  };
+}

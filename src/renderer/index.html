@@ -21,11 +21,11 @@
     <!-- Start: consent first. Nothing turns on until a button is pressed. -->
     <section id="screen-start" class="screen start" aria-labelledby="start-title">
       <div class="start-copy">
-        <h1 id="start-title">Talk with one breath.</h1>
+        <h1 id="start-title" tabindex="-1">Talk with one breath.</h1>
         <p class="lede">
-          AirSwitch watches your chest through an ordinary webcam. A highlight moves across a board of phrases
-          and letters; a quick, deep breath in picks what is highlighted, and the message is spoken out loud.
-          No straw, no button, no extra hardware.
+          AirSwitch reads the movement of your chest through an ordinary webcam and treats a quick, deep breath
+          in as a button press. A highlight moves across a board of phrases and letters; a breath picks what is
+          highlighted, and the message is spoken out loud. No straw, no button, no extra hardware.
         </p>
         <p class="who">
           Made for people who can breathe on their own but can't rely on their hands or voice, and the people who
@@ -36,15 +36,15 @@
       <div class="start-panel">
         <h2>Before the camera turns on</h2>
         <ul class="facts">
-          <li><i class="ph ph-video-camera" aria-hidden="true"></i><span>The camera stays off until you press <b>Turn on camera</b>. <b>Stop camera</b> (on the board) or <kbd>Esc</kbd> turns it off.</span></li>
+          <li><i class="ph ph-hand-heart" aria-hidden="true"></i><span>Turn the camera on only if the person in front of it agrees. <b>Stop camera</b> (on the board) or <kbd>Esc</kbd> turns it off.</span></li>
           <li><i class="ph ph-desktop" aria-hidden="true"></i><span>The Presage SmartSpectra SDK reads breathing from the video on this computer. Video is never saved or uploaded.</span></li>
-          <li><i class="ph ph-key" aria-hidden="true"></i><span>The SDK contacts Presage only to check the API key.</span></li>
-          <li><i class="ph ph-floppy-disk" aria-hidden="true"></i><span>Nothing you say or breathe is stored. Settings are kept on this computer.</span></li>
+          <li><i class="ph ph-key" aria-hidden="true"></i><span>The SDK contacts Presage to check the key and count usage credits. Usage reports are off.</span></li>
+          <li><i class="ph ph-floppy-disk" aria-hidden="true"></i><span>Nothing you say or breathe is stored; the message is cleared when the camera stops. Settings are kept on this computer.</span></li>
           <li class="caution"><i class="ph ph-warning" aria-hidden="true"></i><span><b>Not an emergency call or alarm.</b> Keep another way to call for help within reach.</span></li>
         </ul>
         <details class="more">
           <summary>Options for testing</summary>
-          <label class="check"><input type="checkbox" id="opt-log" /><span>Save a metrics log (breathing trace and talking, no video) to <code>app/recordings</code></span></label>
+          <label class="check"><input type="checkbox" id="opt-log" /><span>Save a metrics log (breathing trace and talking, no video) to the <code>recordings</code> folder</span></label>
           <label class="check"><input type="checkbox" id="opt-telemetry" /><span>Send the SDK's usage reports to Presage (never video or readings, but can include device details)</span></label>
         </details>
         <p id="key-status" class="note warn" hidden></p>
@@ -94,26 +94,35 @@
     <section id="screen-board" class="screen board" hidden aria-label="Talking board">
       <div class="msg">
         <span class="label">Message</span>
-        <p id="message" class="message" aria-live="polite"></p>
+        <div class="msg-main">
+          <p id="message" class="message" aria-live="polite"></p>
+          <p id="said" class="said" aria-live="polite"></p>
+        </div>
+        <div class="msg-side">
+          <p id="step-hint" class="step-hint"></p>
+          <p id="board-warn" class="board-warn" role="alert" hidden></p>
+        </div>
       </div>
       <div class="board-body">
-        <div id="grid" class="grid" role="grid"></div>
+        <div id="grid" class="grid" role="grid" aria-label="Talking board" aria-owns="controls"></div>
         <div class="side">
           <figure id="board-cam" class="cam-tile" hidden>
             <video id="board-video" autoplay muted playsinline aria-label="Camera view"></video>
             <span id="cam-badge" class="cam-badge" aria-hidden="true" hidden></span>
             <canvas id="board-strip" class="cam-strip" aria-hidden="true"></canvas>
-            <figcaption id="cam-count" class="cam-count">Breath 0 · Space key 0 · Click 0</figcaption>
+            <figcaption class="cam-count"><span id="cam-count">Breath 0 · Space key 0 · Click 0</span><span id="cam-signal" class="cam-signal"></span></figcaption>
           </figure>
-          <div id="controls" class="controls" role="grid" aria-label="Controls"></div>
+          <div class="ctrl-head" aria-hidden="true"><span id="ctrl-num" class="num">05</span> Controls</div>
+          <div id="controls" class="controls" role="row" aria-label="Controls"></div>
         </div>
       </div>
-      <div id="banner" class="banner" role="status" aria-live="assertive" hidden></div>
+      <div id="banner" class="banner" role="status" aria-live="assertive" hidden><span id="banner-text"></span><span id="banner-bar" class="banner-bar" hidden></span></div>
       <footer class="foot">
         <span id="foot-mode">Breath switch</span>
         <span id="foot-speed">Scan 1.5 s</span>
         <span id="foot-count">0 choices</span>
         <span id="foot-key"><kbd>Space</kbd> also selects</span>
+        <span class="foot-note">Not an emergency call</span>
         <button id="btn-practice" class="link" type="button">Practice drill</button>
         <button id="btn-signal" class="link" type="button">Signal view <kbd>D</kbd></button>
       </footer>
@@ -149,14 +158,17 @@
       <form method="dialog">
         <h2 id="settings-title">Settings</h2>
         <label class="field">Scan speed: <output id="out-step">1.5</output> s per step
-          <input type="range" id="set-step" min="0.8" max="3" step="0.1" value="1.5" /></label>
-        <label class="field">Sensitivity: a breath must rise <output id="out-ratio">3.5</output>× faster than normal
-          <input type="range" id="set-ratio" min="2" max="6" step="0.25" value="3.5" /></label>
+          <input type="range" id="set-step" min="0.8" max="6" step="0.1" value="1.5" /></label>
+        <label class="field cam-only">Sensitivity: <output id="out-ratio">3.5</output>
+          <input type="range" id="set-ratio" min="2" max="6" step="0.25" value="3.5" />
+          <span class="note">Lower is easier to trigger; higher ignores more sighs. A breath must rise this many times faster than normal breathing.</span></label>
         <label class="field">Time for a second breath to confirm Clear or Stop: <output id="out-confirm">4</output> s
           <input type="range" id="set-confirm" min="2" max="10" step="1" value="4" /></label>
         <label class="field">Time for the second breath to carry on after Pause: <output id="out-resume">3</output> s
           <input type="range" id="set-resume" min="2" max="10" step="1" value="3" /></label>
-        <label class="field">Camera picture
+        <label class="field">The person's own phrases, one per line (up to 5). They get their own row that speaks at once.
+          <textarea id="set-myphrases" rows="3" placeholder="Where is Priya?&#10;Turn the TV on, please."></textarea></label>
+        <label class="field cam-only">Camera picture
           <select id="set-camsize">
             <option value="medium">960×540 (lighter, the default)</option>
             <option value="large">1280×720 (sharper, more work for the computer)</option>
@@ -166,10 +178,11 @@
         <label class="check"><input type="checkbox" id="set-hints" checked /><span>Speak setup hints</span></label>
         <label class="check"><input type="checkbox" id="set-sound" checked /><span>Tones on each choice</span></label>
         <label class="check"><input type="checkbox" id="set-night" /><span>Night colours (dark, low glare)</span></label>
-        <label class="check"><input type="checkbox" id="set-boardcam" checked /><span>Show the camera and breathing on the board</span></label>
-        <label class="check"><input type="checkbox" id="set-breathonly" /><span>Breath only: turn off the Space key and clicking on the board (for demos and testing; <kbd>Esc</kbd> still stops)</span></label>
+        <label class="check"><input type="checkbox" id="set-autorest" checked /><span>Rest (pause) after 5 minutes with no choice, so sighs while asleep don't speak</span></label>
+        <label class="check cam-only"><input type="checkbox" id="set-boardcam" checked /><span>Show the camera and breathing on the board</span></label>
+        <label class="check cam-only"><input type="checkbox" id="set-breathonly" /><span>Breath only: turn off the Space key and clicking on the board (for demos and testing; <kbd>Esc</kbd> still stops)</span></label>
         <div class="actions">
-          <button id="set-flip" class="secondary" type="button">Flip trace direction</button>
+          <button id="set-flip" class="secondary cam-only" type="button" title="Use this if breathing in makes the line go down">Flip trace direction</button>
           <button id="set-test-voice" class="secondary" type="button">Test the voice</button>
           <button class="primary" value="close">Done</button>
         </div>

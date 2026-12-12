@@ -99,3 +99,22 @@ test('board pages stay small enough for one switch', async () => {
   const ctrl = rowsFor('phrases').at(-1).map((c) => c.action.type);
   assert.deepEqual(ctrl, ['speak', 'undo', 'clear', 'page', 'pause', 'stop']);
 });
+
+test('letters page leaves out an empty suggestion row and adds Speak once there is a message', async () => {
+  const { rowsFor, LETTERS } = await import('../src/renderer/pages.js');
+  const empty = rowsFor('letters', [], true, { hasMessage: false });
+  assert.equal(empty.length, LETTERS.length + 1);
+  const some = rowsFor('letters', ['water', 'want'], true, { hasMessage: true });
+  assert.deepEqual(
+    some[0].map((c) => c.action.type),
+    ['word', 'word', 'speak'],
+  );
+});
+
+test("the person's own phrases get their own row after the whole sentences", async () => {
+  const { rowsFor, PHRASES } = await import('../src/renderer/pages.js');
+  const rows = rowsFor('phrases', [], true, { myPhrases: ' Where is Priya? \n\nTV on, please.\n' });
+  assert.equal(rows.length, PHRASES.length + 2);
+  assert.deepEqual(rows[2].map((c) => c.action.text), ['Where is Priya?', 'TV on, please.']);
+  assert.equal(rowsFor('phrases', [], true, { myPhrases: '   ' }).length, PHRASES.length + 1);
+});

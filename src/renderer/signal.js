@@ -7,11 +7,14 @@ import { extractFrame } from '../core/metrics.js';
 import { createBreathSwitch, createTalkingGate } from '../core/breath-switch.js';
 import { toLine } from '../core/session-log.js';
 
-// Only what the switch needs: chest and abdomen traces, breathing rate (for the
-// trace's stable flag) and talking. No pulse, no face expressions.
+// Only what the switch needs: chest and abdomen traces, breathing rate (shown to the
+// helper as a sign the signal is steady) and talking. No pulse, no face expressions.
 const REQUESTED = [MetricType.CHEST_BREATHING, MetricType.ABDOMEN_BREATHING, MetricType.BREATHING_RATE, MetricType.TALKING];
 const KEEP_MS = 30_000;
 const LOW_FRAME_RATE = 11; // ValidationCode.kFrameRateTooLow
+// A picture-check problem must last this long before it blocks a breath: a well-placed
+// person can flicker between OK and a borderline code for a moment.
+const BAD_PICTURE_MS = 600;
 
 // Camera picture sizes the app asks for (16:9, native 30 fps on most webcams). Every
 // frame is copied from the page to the SDK, so the smaller one is about half the work.
@@ -23,10 +26,15 @@ export const CAMERA_SIZES = Object.freeze({
 });
 
 export const ERROR_TEXT = {
-  [SmartSpectraErrorCode.kAuthenticationFailed]: 'The API key was not accepted. Check app/.env.',
+  [SmartSpectraErrorCode.kAuthenticationFailed]: 'The API key was not accepted. Check the .env file in the AirSwitch folder.',
+  [SmartSpectraErrorCode.kConfigurationFailed]: 'The Presage SDK could not be set up on this computer. Restart AirSwitch and try again.',
   [SmartSpectraErrorCode.kCreditExhausted]: 'No scanning credits left on this Presage account.',
   [SmartSpectraErrorCode.kNetworkError]: 'Could not reach Presage to check the key. Check the internet connection.',
-  [SmartSpectraErrorCode.kSustainedLowFrameRate]: 'The camera frame rate stayed too low. Add light in front of the person, then turn the camera on again.',
+  [SmartSpectraErrorCode.kServerError]: 'Presage did not answer properly. Wait a minute, then turn the camera on again.',
+  [SmartSpectraErrorCode.kProcessingFailed]: 'The camera picture could not be read. Turn the camera on again.',
+  [SmartSpectraErrorCode.kMetricNotAuthorized]: 'This Presage key does not allow the breathing signal AirSwitch needs.',
+  [SmartSpectraErrorCode.kSustainedLowFrameRate]:
+    'The camera frame rate stayed too low. Add light in front of the person, or pick the smaller camera picture in Settings, then turn the camera on again.',
   [SmartSpectraErrorCode.kInputUnavailable]: 'The camera is not available. Is another app using it?',
 };
 
@@ -37,7 +45,7 @@ export const ERROR_TEXT = {
  * @param {(v: { ok: boolean, code: number, hint: string }) => void} [handlers.onValidation]
  * @param {(talking: boolean) => void} [handlers.onTalking]
  * @param {(stream: MediaStream) => void} [handlers.onStream]
- * @param {(e: { code: number, text: string, fatal: boolean }) => void} [handlers.onError]
+ * @param {(e: { code: number, text: string, fatal: boolean }) => void} [handlers.onError]  not fatal: a one-off the SDK recovers from
  */
 export function createSignal(handlers) {
   let sdk = null;
@@ -48,6 +56,15 @@ export function createSignal(handlers) {
   let ratio = 3.5;
   let maxPeak = 12;
   let validationOk = false;
+  /** When the current picture-check problem started (null: picture OK). */
+  let badSince = /** @type {number | null} */ (null);
+  let lastHint = '';
+  let lastMetricsAt = 0;
+  /** @type {{ value: number, stable: boolean, at: number } | null} */
+  let rate = null;
+  // Bumped by every start and stop, so a start that is still opening the camera when
+  // Stop is pressed can tell, close what it opened, and quietly give up.
+  let generation = 0;
   let talking = false;
   let stopping = false;
   let logId = null;
@@ -67,7 +84,17 @@ export function createSignal(handlers) {
 
   function onMetrics(buf, tsUs) {
     if (stopping) return;
-    const frame = extractFrame(decodeMetrics(buf));
+    let frame;
+    try {
+      frame = extractFrame(decodeMetrics(buf));
+    } catch (err) {
+      log({ k: 'e', at: Date.now(), code: 'decode', message: String(err?.message ?? err) });
+      return;
+    }
+    lastMetricsAt = Date.now();
+    if (frame.rate && Number.isFinite(frame.rate.value) && frame.rate.value > 0) {
+      rate = { value: frame.rate.value, stable: frame.rate.stable, at: lastMetricsAt };
+    }
     log({ k: 'm', at: Number(tsUs) / 1000, ...frame, stable: frame.traceStable });
     for (const [t, d] of frame.talking) gate.update(t, d);
     const last = frame.talking.at(-1)?.[0] ?? frame.upper.at(-1)?.[0];
@@ -80,7 +107,7 @@ export function createSignal(handlers) {
     }
     for (const [t, v] of frame.upper) {
       traceSeen = true;
-      const suppress = gate.isActive(t) ? 'talking' : !validationOk ? 'framing' : null;
+      const suppress = gate.isActive(t) ? 'talking' : !pictureOk() ? 'framing' : null;
       for (const ev of sw.push(t, v, { suppress })) {
         if (ev.type === 'select') {
           log({ k: 'sel', at: ev.t, strength: ev.strength, peakRatio: ev.peakRatio });
@@ -98,9 +125,17 @@ export function createSignal(handlers) {
     while (trace.length && trace[0].t < cut) trace.shift();
   }
 
+  /** The picture is usable, ignoring problems shorter than BAD_PICTURE_MS. */
+  function pictureOk(now = Date.now()) {
+    return badSince == null || now - badSince < BAD_PICTURE_MS;
+  }
+
   function onValidation(code, tsUs, hint) {
-    validationOk = code === 0;
     const now = Date.now();
+    if (code === 0) badSince = null;
+    else badSince ??= now;
+    validationOk = code === 0;
+    lastHint = code === 0 ? '' : hint;
     recentCodes.push([now, code]);
     while (recentCodes.length && recentCodes[0][0] < now - 6000) recentCodes.shift();
     log({ k: 'v', at: Number(tsUs) / 1000, code, hint });
@@ -110,7 +145,10 @@ export function createSignal(handlers) {
   function onError(code, message, retryable) {
     if (stopping && code === SmartSpectraErrorCode.kInvalidState) return;
     log({ k: 'e', at: Date.now(), code, message, retryable });
-    handlers.onError?.({ code, text: ERROR_TEXT[code] ?? `SDK error ${code}: ${message}`, fatal: code !== SmartSpectraErrorCode.kInvalidState });
+    // Retryable errors (a dropped frame, a timestamp hiccup) are one-offs the SDK gets
+    // past by itself; only the others end the session.
+    const fatal = code !== SmartSpectraErrorCode.kInvalidState && !retryable;
+    handlers.onError?.({ code, text: ERROR_TEXT[code] ?? `SDK error ${code}: ${message}`, fatal });
   }
 
   return {
@@ -121,19 +159,31 @@ export function createSignal(handlers) {
      * @param {boolean} [o.telemetry]
      * @param {boolean} [o.saveLog]
      * @param {keyof typeof CAMERA_SIZES} [o.size]
+     * @returns {Promise<boolean>} false if Stop was pressed before the camera finished starting
      */
     async start({ mode: m, apiKey, telemetry = false, saveLog = false, size = 'medium' }) {
+      const my = ++generation;
+      const cancelled = () => my !== generation;
       mode = m;
       stopping = false;
       validationOk = false;
+      badSince = null;
+      lastHint = '';
+      lastMetricsAt = 0;
+      rate = null;
       traceSeen = false;
       trace = [];
       recentCodes = [];
       gate = createTalkingGate();
       sw = newSwitch();
-      if (m !== 'camera') return;
+      if (m !== 'camera') return true;
       if (saveLog) {
-        logId = (await window.airswitch.log.open()).id;
+        const { id } = await window.airswitch.log.open();
+        if (cancelled()) {
+          await window.airswitch.log.close(id);
+          return false;
+        }
+        logId = id;
         log({ k: 'meta', source: 'live', startedAt: new Date().toISOString(), sdkVersion: SmartSpectraSDK.version, ratio, maxPeak, polarity, size });
       }
       // Open the camera ourselves so we choose the picture size; the SDK uses this stream.
@@ -142,12 +192,24 @@ export function createSignal(handlers) {
       // 10-20 fps and compressed (MJPG) at 30, and Chromium may otherwise pick the slow one.
       // A camera that can't do 25 fps falls back to "as close to 30 as you can".
       const video = { width: { ideal: width }, height: { ideal: height }, facingMode: 'user' };
+      let opened;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { min: 25, ideal: 30 } } });
+        opened = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { min: 25, ideal: 30 } } });
       } catch (err) {
-        if (err?.name !== 'OverconstrainedError') throw err;
-        stream = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { ideal: 30 } } });
+        if (err?.name !== 'OverconstrainedError' || cancelled()) throw err;
+        opened = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { ideal: 30 } } });
       }
+      if (cancelled()) {
+        for (const track of opened.getTracks()) track.stop();
+        return false;
+      }
+      stream = opened;
+      // Unplugged, or taken by another app: the session can't go on.
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (my !== generation) return;
+        log({ k: 'e', at: Date.now(), code: 'ended' });
+        handlers.onError?.({ code: -1, text: 'The camera stopped. Check that it is plugged in, then turn it on again.', fatal: true });
+      });
       handlers.onStream?.(stream);
       sdk = new SmartSpectraSDK({ apiKey, requestedMetrics: REQUESTED, enableTelemetry: !!telemetry });
       sdk.useMediaStream(stream);
@@ -155,10 +217,17 @@ export function createSignal(handlers) {
       sdk.on('validationStatus', onValidation);
       sdk.on('processingStatus', (status) => log({ k: 'p', at: Date.now(), status }));
       sdk.on('error', onError);
-      await sdk.start();
+      try {
+        await sdk.start();
+      } catch (err) {
+        if (cancelled()) return false; // Stop pressed while the key was being checked.
+        throw err;
+      }
+      return !cancelled();
     },
 
     async stop() {
+      generation++;
       stopping = true;
       try {
         sdk?.destroy();
@@ -226,6 +295,18 @@ export function createSignal(handlers) {
     },
     get validationOk() {
       return validationOk;
+    },
+    /** Picture usable right now (short flickers ignored), and the SDK's hint if not. */
+    picture() {
+      return { ok: pictureOk(), hint: lastHint };
+    },
+    /** Milliseconds since the SDK last sent data (Infinity before the first). */
+    msSinceMetrics() {
+      return lastMetricsAt ? Date.now() - lastMetricsAt : Infinity;
+    },
+    /** The SDK's latest breathing rate, if it came in the last 10 s. Shown only as a sign the signal is live. */
+    breathingRate() {
+      return rate && Date.now() - rate.at < 10_000 ? rate : null;
     },
     snapshot: () => sw?.snapshot() ?? null,
     /** Share of the last 6 s of SDK picture checks that said the frame rate was too low. */

@@ -11,7 +11,7 @@ nurse carer doctor tv music radio book read watch listen quiet loud louder softe
 good bad fine okay ok well better worse happy sad sorry love wait stop again more less
 today tomorrow tonight morning afternoon evening later soon how why when where who which
 yes sure maybe really very much little bit all something nothing anything everything
-uncomfortable comfortable itch itchy glasses hand head back leg arm feet foot
+uncomfortable comfortable pain hurts sore itch itchy glasses hand head back leg arm feet foot
 left right down off on fan heater curtain curtains outside walk visit visitors
 please don't can't won't i'm it's that's what's let's
 look see hear feel think tell talk say ask give take put bring make keep leave

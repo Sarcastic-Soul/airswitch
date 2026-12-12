@@ -1,5 +1,5 @@
 // Electron main process: window, camera permission, API key, session-log files.
-import { app, BrowserWindow, ipcMain, session } from 'electron';
+import { app, BrowserWindow, ipcMain, powerSaveBlocker, session } from 'electron';
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -23,7 +23,20 @@ if (process.platform === 'linux') app.commandLine.appendSwitch('enable-speech-di
 const logs = new Map();
 let nextLogId = 1;
 
+// While the switch is on, keep the screen awake: a laptop that dims or sleeps would
+// silently stop the board in the middle of a conversation.
+let awakeId = -1;
+
 function registerIpc() {
+  ipcMain.handle('keep-awake', (_event, on) => {
+    if (on && awakeId < 0) awakeId = powerSaveBlocker.start('prevent-display-sleep');
+    if (!on && awakeId >= 0) {
+      powerSaveBlocker.stop(awakeId);
+      awakeId = -1;
+    }
+    return awakeId >= 0;
+  });
+
   ipcMain.handle('config:get', async () => {
     const apiKey = apiKeyFrom(await loadEnv(APP_DIR));
     return { apiKey, hasKey: !!apiKey, recordingsDir: RECORDINGS };

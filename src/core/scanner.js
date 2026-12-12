@@ -79,16 +79,18 @@ export function createScanner(options = {}) {
      * Set the board shape. Keeps the row if it still exists.
      * @param {number[]} cellsPerRow
      * @param {number} now
+     * @param {boolean} [afterPick]  the change came from a choice: keep the first row up longer
      */
-    setLayout(cellsPerRow, now) {
+    setLayout(cellsPerRow, now, afterPick = false) {
       rows = cellsPerRow.filter((n) => n > 0);
       history = [];
-      goRows(0, now);
+      goRows(0, now, afterPick ? opts.afterPickMs : 0);
     },
 
-    start(now) {
+    /** @param {number} now @param {boolean} [afterPick] as for setLayout */
+    start(now, afterPick = false) {
       paused = false;
-      goRows(0, now);
+      goRows(0, now, afterPick ? opts.afterPickMs : 0);
     },
 
     pause() {

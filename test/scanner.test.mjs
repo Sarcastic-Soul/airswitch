@@ -103,3 +103,13 @@ test('after a choice the first row stays longer', () => {
   assert.equal(sc.tick(2100), false); // 1 step + 1 s extra
   assert.equal(sc.tick(2200), true);
 });
+
+test('a new layout after a choice keeps the longer first row', () => {
+  const sc = createScanner({ stepMs: STEP, afterPickMs: 1000 });
+  sc.setLayout([4, 4], 0);
+  sc.start(0, true);
+  assert.equal(sc.tick(1999), false);
+  sc.setLayout([3, 4, 4], 5000, true);
+  assert.equal(sc.tick(6999), false);
+  assert.equal(sc.tick(7000), true);
+});

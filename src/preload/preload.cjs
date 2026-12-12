@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('airswitch', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   speak: (text) => ipcRenderer.invoke('speak', String(text)),
+  keepAwake: (on) => ipcRenderer.invoke('keep-awake', !!on),
   log: {
     open: () => ipcRenderer.invoke('log:open'),
     append: (id, text) => ipcRenderer.send('log:append', id, text),

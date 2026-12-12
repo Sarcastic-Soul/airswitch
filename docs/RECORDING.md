@@ -12,7 +12,7 @@ deliberate sharp in-breath apart from normal breathing, talking and moving.
 - Light in front of you or from the side. No bright window or lamp behind you.
 - Plain top, not dark, no stripes. Do one run with a jacket open or off.
 - Nobody else in the frame.
-- Paste your key into `app/.env` first.
+- Paste your key into the `.env` file in the AirSwitch folder first.
 
 Optional pre-check: `npm run readiness` should say `verdict: ready`.
 

@@ -1,5 +1,5 @@
 // AirSwitch renderer: screens, setup flow, scanning board, practice drill, settings.
-import { createSignal } from './signal.js';
+import { createSignal, CAMERA_SIZES } from './signal.js';
 import { speak, stopSpeaking, tone } from './speech.js';
 import { drawStrip, drawSignal } from './strip.js';
 import { rowsFor, speaksAtOnce } from './pages.js';
@@ -16,15 +16,63 @@ const WEAK_PEAK = 1.3;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
-const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium', boardCam: true, breathOnly: false, confirmMs: 4000, resumeMs: 3000 };
+const DEFAULTS = {
+  stepMs: 1500,
+  ratio: DEFAULT_RATIO,
+  maxPeak: DEFAULT_MAX_PEAK,
+  polarity: 1,
+  readout: false,
+  hints: true,
+  sound: true,
+  night: false,
+  cameraSize: 'medium',
+  boardCam: true,
+  breathOnly: false,
+  confirmMs: 4000,
+  resumeMs: 3000,
+  autoRest: true,
+  myPhrases: '',
+};
+// The board rests (pauses) after this long with no choice, so a sleeping person's sighs
+// don't start speaking.
+const REST_AFTER_MS = 5 * 60_000;
+
+/** Saved settings, checked: anything missing, the wrong type or out of range gets the default. */
+function cleanSettings(saved) {
+  const out = { ...DEFAULTS };
+  if (!saved || typeof saved !== 'object') return out;
+  const num = (key, lo, hi) => {
+    const v = saved[key];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi) out[key] = v;
+  };
+  num('stepMs', 800, 6000);
+  num('ratio', 2, 6);
+  num('maxPeak', 4, 40);
+  num('confirmMs', 2000, 10_000);
+  num('resumeMs', 2000, 10_000);
+  if (saved.polarity === 1 || saved.polarity === -1) out.polarity = saved.polarity;
+  for (const key of ['readout', 'hints', 'sound', 'night', 'boardCam', 'breathOnly', 'autoRest']) {
+    if (typeof saved[key] === 'boolean') out[key] = saved[key];
+  }
+  if (Object.hasOwn(CAMERA_SIZES, saved.cameraSize)) out.cameraSize = saved.cameraSize;
+  if (typeof saved.myPhrases === 'string') out.myPhrases = saved.myPhrases.slice(0, 600);
+  return out;
+}
+
 const settings = (() => {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    return cleanSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
   } catch {
     return { ...DEFAULTS };
   }
 })();
-const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+const saveSettings = () => {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Storage full or blocked: the setting still applies until the app closes.
+  }
+};
 
 // ---------- state ----------
 const state = {
@@ -36,6 +84,13 @@ const state = {
   pausedSelectAt: -Infinity,
   pending: /** @type {null | { action: any, until: number }} */ (null),
   choices: 0,
+  // Bumped by every stop, so timers and starts from an earlier session can tell.
+  session: 0,
+  settingsOpen: false,
+  lastChoiceAt: 0,
+  // Selections since the last thing was said, for "Said: ... · took 2 breaths".
+  sinceSaid: 0,
+  shape: '',
   // What made each choice on the board, shown on the camera tile.
   counts: { breath: 0, key: 0, click: 0 },
   selects: /** @type {number[]} */ ([]),
@@ -46,7 +101,7 @@ const state = {
 };
 
 const scanner = createScanner({ stepMs: settings.stepMs });
-const undo = createUndo();
+let undo = createUndo();
 const secs = (ms) => `${Math.round(ms / 1000)} seconds`;
 /** Breath only: the Space key and clicks on the board are off (camera mode). */
 const breathOnly = () => settings.breathOnly && signal.mode === 'camera';
@@ -92,12 +147,17 @@ const signal = createSignal({
   onSelect(e) {
     state.selects.push(e.t);
     if (state.selects.length > 50) state.selects.shift();
+    if (state.settingsOpen) return; // a helper is changing settings; the board is on hold
     if (state.screen === 'board') {
       showTrigger(e.source);
       countChoice(e.source);
+      state.sinceSaid++;
       boardSelect(e.t, e.source, e.peak);
+    } else if (state.screen === 'practice') {
+      // After a drill, the switch itself goes back to the board (no hands needed).
+      if (!state.drill?.timer && $('cue').dataset.state === 'done') enterBoard();
+      else drillSelect(e.t);
     }
-    else if (state.screen === 'practice') drillSelect(e.t);
     else if (state.screen === 'setup' && state.setup.phase === 'calib') {
       state.setup.awaitingPeak = true;
       calibTick();
@@ -135,7 +195,17 @@ const signal = createSignal({
     watchCameraRate();
   },
   onError({ text, fatal }) {
-    if (fatal) stopAll(text);
+    if (fatal) {
+      stopAll(text);
+      return;
+    }
+    // A one-off the SDK gets past by itself: say so briefly and carry on.
+    if (state.switchState !== 'paused') {
+      setSwitchStatus('blocked', 'Camera hiccup · carrying on');
+      setTimeout(() => {
+        if (state.switchState === 'blocked') setSwitchStatus('ready', readyText());
+      }, 2000);
+    }
   },
 });
 signal.setRatio(settings.ratio);
@@ -144,14 +214,17 @@ signal.setPolarity(settings.polarity);
 
 // ---------- start / stop ----------
 async function startCamera() {
-  $('start-error').hidden = true;
-  const config = await window.airswitch.getConfig();
-  if (!config.hasKey) {
-    showStartError('No API key yet. Paste it into app/.env (SMARTSPECTRA_API_KEY=...) and restart the app.');
-    return;
-  }
+  // Disabled before the first wait, so a double-click can't start two cameras.
+  if ($('btn-camera').disabled) return;
   $('btn-camera').disabled = true;
+  $('start-error').hidden = true;
+  const session = state.session;
   try {
+    const config = await window.airswitch.getConfig();
+    if (!config.hasKey) {
+      showStartError('No API key yet. Paste it into the .env file in the AirSwitch folder (SMARTSPECTRA_API_KEY=...) and restart the app.');
+      return;
+    }
     show('setup');
     resetSetup();
     resetCounts();
@@ -159,14 +232,16 @@ async function startCamera() {
     setSwitchStatus('learning', 'Getting ready');
     signal.setRatio(settings.ratio);
     signal.setMaxPeak(settings.maxPeak);
-    await signal.start({
+    const started = await signal.start({
       mode: 'camera',
       apiKey: config.apiKey,
       telemetry: $('opt-telemetry').checked,
       saveLog: $('opt-log').checked,
       size: settings.cameraSize,
     });
+    if (started && session === state.session) window.airswitch.keepAwake(true);
   } catch (err) {
+    if (session !== state.session) return; // stopped on purpose while starting
     await stopAll(err?.message ? `Could not start the camera: ${err.message}` : 'Could not start the camera.');
   } finally {
     $('btn-camera').disabled = false;
@@ -184,22 +259,37 @@ async function startKeyboard() {
 }
 
 async function stopAll(errorText) {
+  state.session++;
+  window.airswitch.keepAwake(false);
   stopSpeaking();
+  // Nothing is kept: the message, page and counts start fresh next time.
+  state.text = '';
+  state.page = 'phrases';
+  state.choices = 0;
+  undo = createUndo();
+  showSaid(null);
   scanner.pause();
   stopDrill();
   await signal.stop();
   $('preview').srcObject?.getTracks?.().forEach((t) => t.stop());
   $('preview').srcObject = null;
   $('board-video').srcObject = null;
+  // Blank the breathing strips, so no old trace stays on screen.
+  for (const id of ['strip', 'board-strip']) {
+    const c = $(id);
+    c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+  }
   setCamera(false);
   setSwitchStatus('off', 'Switch off');
   state.paused = false;
   state.pending = null;
   showBanner(null);
   toggleSignalView(false);
+  if (state.settingsOpen) $('settings').close();
   show('start');
   if (errorText) showStartError(errorText);
-  $('btn-camera').focus();
+  // Focus the heading, not "Turn on camera": a stray Space must not start the camera.
+  $('start-title').focus({ focusVisible: false });
 }
 
 function showStartError(text) {
@@ -208,6 +298,7 @@ function showStartError(text) {
 }
 
 // ---------- setup ----------
+const FRAME_TEXT = 'The camera needs to see the face and upper chest, with even light from the front. Move the laptop, not the person.';
 function setStep(id, stateName, detail) {
   $(id).dataset.state = stateName;
   if (detail) $(`${id}-detail`).textContent = detail;
@@ -220,9 +311,9 @@ function setTicks(n) {
 function resetSetup() {
   clearTimeout(state.setup.hintTimer);
   state.setup = { phase: 'frame', peaks: [], lastHint: '', lastSpokenAt: 0, hintTimer: 0, awaitingPeak: false };
-  setStep('step-frame', 'active', 'Sit back so the camera sees your face and chest. Even light from the front.');
+  setStep('step-frame', 'active', FRAME_TEXT);
   setStep('step-learn', 'todo', 'AirSwitch learns what your normal breathing looks like.');
-  setStep('step-calib', 'todo', 'When asked, take a quick, deep breath in, then breathe out normally.');
+  setStep('step-calib', 'todo', 'When asked, take a quick, deep breath in, then breathe out normally. Rest whenever you need to.');
   $('learn-bar').style.width = '0%';
   setTicks(0);
   $('setup-result').textContent = '';
@@ -290,7 +381,7 @@ function setupProgress() {
       setStep('step-frame', 'active', 'Picture is good. Waiting for the breathing signal to start…');
     }
   } else if (s.phase === 'frame') {
-    setStep('step-frame', 'active', 'Sit back so the camera sees your face and chest. Even light from the front.');
+    setStep('step-frame', 'active', FRAME_TEXT);
   }
   if (s.phase === 'learn') {
     const snap = signal.snapshot();
@@ -339,7 +430,7 @@ function finishCalibration(skipped) {
   if (skipped) {
     signal.setRatio(settings.ratio);
     signal.setMaxPeak(settings.maxPeak);
-    message = `Using the saved sensitivity (${settings.ratio}×).`;
+    message = `Using the saved sensitivity (${settings.ratio}).`;
   } else {
     const { ratio, maxPeak, typical, ok } = ratioFromPeaks(s.peaks);
     settings.ratio = ratio;
@@ -348,17 +439,18 @@ function finishCalibration(skipped) {
     signal.setRatio(ratio);
     signal.setMaxPeak(maxPeak);
     message = ok
-      ? `Your quick breaths were about ${typical.toFixed(1)}× faster than normal breathing. The switch will fire at ${ratio}×.`
-      : `Your quick breaths were only about ${typical == null ? '?' : typical.toFixed(1)}× faster than normal breathing, so the switch is set as sensitive as it goes (${ratio}×). Try bigger breaths, or move the camera closer.`;
+      ? `Your quick breaths were about ${typical.toFixed(1)} times faster than normal breathing. Sensitivity set to ${ratio}.`
+      : `Your quick breaths were only about ${typical == null ? '?' : typical.toFixed(1)} times faster than normal breathing, so the switch is set as easy to trigger as it goes (${ratio}). Try quicker breaths, or move the camera closer.`;
   }
   setStep('step-calib', 'done', skipped ? 'Skipped.' : 'Done.');
   $('setup-result').textContent = message;
   const warming = signal.snapshot()?.state === 'warming';
   setSwitchStatus(warming ? 'learning' : 'ready', warming ? 'Still learning your breathing' : readyText());
-  speakHint('All set.', true);
+  speakHint('All set. One breath opens a row, the next one picks.', true);
+  const session = state.session;
   setTimeout(
     () => {
-      if (state.screen === 'setup') enterBoard();
+      if (state.session === session && state.screen === 'setup') enterBoard();
     },
     skipped ? 400 : 3000,
   );
@@ -400,11 +492,39 @@ function renderCounts() {
   $('cam-count').textContent = `Breath ${breath} · Space key ${key} · Click ${click}`;
 }
 
+// "Said: ..." under the message: what was just spoken, and how many choices it took.
+let saidTimer = 0;
+function showSaid(text) {
+  clearTimeout(saidTimer);
+  const el = $('said');
+  if (!text) {
+    el.classList.remove('on');
+    return;
+  }
+  const n = state.sinceSaid;
+  const unit = signal.mode === 'camera' ? (n === 1 ? 'breath' : 'breaths') : n === 1 ? 'choice' : 'choices';
+  el.textContent = n > 0 ? `Said: “${text}” · took ${n} ${unit}` : `Said: “${text}”`;
+  el.classList.add('on');
+  state.sinceSaid = 0;
+  saidTimer = setTimeout(() => el.classList.remove('on'), 15_000);
+}
+
+/** Show or clear the warning that the camera can't see well enough to use the switch. */
+function setBoardWarn(text) {
+  const el = $('board-warn');
+  if ((el.hidden ? null : el.textContent) === text) return;
+  el.hidden = !text;
+  el.textContent = text ?? '';
+}
+
 function enterBoard() {
   show('board');
   updateBoardCam();
   state.paused = false;
   state.pending = null;
+  state.lastChoiceAt = Date.now();
+  $('screen-board').classList.remove('paused');
+  if (state.switchState === 'paused') setSwitchStatus('ready', readyText());
   showBanner(null);
   renderBoard(true);
   scanner.setStepMs(settings.stepMs);
@@ -422,23 +542,35 @@ function cellEl(r, c) {
   return el;
 }
 
-function renderBoard(relayout = false) {
-  const prevCount = state.rows.length;
-  state.rows = rowsFor(state.page, predict(state.text), signal.mode === 'camera');
+/**
+ * Draw the board for the current page and message.
+ * @param {boolean} [relayout]  rebuild even if the shape is the same
+ * @param {boolean} [afterPick]  this follows a choice: the first row stays up longer
+ */
+function renderBoard(relayout = false, afterPick = false) {
+  state.rows = rowsFor(state.page, predict(state.text), signal.mode === 'camera', {
+    myPhrases: settings.myPhrases,
+    hasMessage: !!state.text.trim(),
+  });
   $('message').textContent = state.text;
+  $('message').classList.toggle('long', state.text.length > 34);
   const grid = $('grid');
   const body = state.rows.slice(0, -1);
   const ctrls = state.rows.at(-1);
   grid.className = `grid page-${state.page}`;
+  const shape = `${state.page}:${state.rows.map((r) => r.length).join(',')}`;
 
-  if (relayout || prevCount !== state.rows.length) {
+  if (relayout || shape !== state.shape) {
+    state.shape = shape;
     grid.replaceChildren(
       ...body.map((row, r) => {
         const el = document.createElement('div');
-        el.className = `row${state.page === 'letters' && r === 0 ? ' words' : ''}`;
+        const words = row.some((i) => i.action.type === 'word');
+        el.className = `row${words ? ' words' : ''}`;
         el.setAttribute('role', 'row');
         const n = document.createElement('span');
         n.className = 'n';
+        n.setAttribute('role', 'rowheader');
         const num = document.createElement('span');
         num.className = 'num';
         num.textContent = String(r + 1).padStart(2, '0');
@@ -456,9 +588,11 @@ function renderBoard(relayout = false) {
       }),
     );
     $('controls').replaceChildren(...ctrls.map((_, c) => cellEl(state.rows.length - 1, c)));
+    $('ctrl-num').textContent = String(state.rows.length).padStart(2, '0');
     scanner.setLayout(
       state.rows.map((r) => r.length),
       Date.now(),
+      afterPick,
     );
   }
   // Labels change as the message changes (word suggestions).
@@ -466,6 +600,7 @@ function renderBoard(relayout = false) {
     rowEl.querySelectorAll('.cell').forEach((c, i) => {
       const item = body[r][i];
       c.textContent = item.label;
+      c.classList.toggle('has-icon', !!item.icon);
       if (item.icon) {
         const icon = document.createElement('i');
         icon.className = `ph ${item.icon}`;
@@ -497,25 +632,68 @@ function rowElAt(r) {
 }
 
 function renderHighlight() {
-  for (const el of document.querySelectorAll('.row.on, .controls.on, .cell.on')) el.classList.remove('on');
-  if (state.paused) return;
+  for (const el of document.querySelectorAll('.row.on, .controls.on, .cell.on')) {
+    el.classList.remove('on');
+    el.removeAttribute('aria-current');
+  }
+  const camera = signal.mode === 'camera';
+  if (state.paused || state.settingsOpen) {
+    $('step-hint').textContent = state.paused ? 'Paused' : 'On hold while Settings is open';
+    return;
+  }
   const hl = scanner.current();
-  rowElAt(hl.row)?.classList.add('on');
-  if (hl.level === 'cells') cellAt(hl.row, hl.cell)?.classList.add('on');
+  const rowEl = rowElAt(hl.row);
+  rowEl?.classList.add('on');
+  rowEl?.setAttribute('aria-current', 'true');
+  const cell = hl.level === 'cells' ? cellAt(hl.row, hl.cell) : null;
+  cell?.classList.add('on');
+  cell?.setAttribute('aria-current', 'true');
+  (cell ?? rowEl)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // Say which of the two steps this is, so a first-time helper can follow it.
+  $('step-hint').textContent =
+    hl.level === 'rows'
+      ? `${camera ? 'Breath' : 'Press'} 1 of 2: pick a row`
+      : `${camera ? 'Breath' : 'Press'} 2 of 2: pick an item`;
   if (settings.readout) {
     const row = state.rows[hl.row];
-    const label = hl.level === 'cells' ? row[hl.cell].label : row.map((i) => i.label).find(Boolean);
-    if (label) speak(hl.level === 'cells' ? label : `${label} row`, { rate: 1.3 });
+    const last = hl.row === state.rows.length - 1;
+    const text =
+      hl.level === 'cells'
+        ? row[hl.cell].label
+        : last
+          ? 'Controls'
+          : row
+              .map((i) => i.label)
+              .filter(Boolean)
+              .slice(0, 2)
+              .join(', ');
+    if (text) speak(text, { rate: 1.3, readout: true });
   }
 }
 
-function showBanner(text) {
-  $('banner').hidden = !text;
-  $('banner').textContent = text ?? '';
+/**
+ * The message over the top of the board (confirm, pause, attention).
+ * @param {string | null} text
+ * @param {number} [ms]  show a countdown bar this long
+ */
+function showBanner(text, ms = 0) {
+  const banner = $('banner');
+  banner.hidden = !text;
+  $('banner-text').textContent = text ?? '';
+  const bar = $('banner-bar');
+  bar.hidden = !ms;
+  if (ms) {
+    bar.style.animation = 'none';
+    void bar.offsetWidth; // restart the countdown
+    bar.style.animation = `countdown ${ms}ms linear forwards`;
+  }
+  if (text && settings.readout) speak(text);
 }
 
 function resumeBoard(now) {
   state.paused = false;
+  state.lastChoiceAt = now;
+  $('screen-board').classList.remove('paused');
   scanner.resume(now);
   showBanner(null);
   setSwitchStatus('ready', readyText());
@@ -543,7 +721,10 @@ function boardSelect(t, source, peak) {
     } else {
       state.pausedSelectAt = t;
       const within = secs(settings.resumeMs);
-      showBanner(signal.mode === 'camera' ? `One more breath within ${within} to carry on.` : `Press Space once more within ${within} to carry on.`);
+      showBanner(
+        signal.mode === 'camera' ? `One more breath within ${within} to carry on.` : `Press Space once more within ${within} to carry on.`,
+        settings.resumeMs,
+      );
       beep(440, 80);
     }
     return;
@@ -551,6 +732,7 @@ function boardSelect(t, source, peak) {
   const weak = source === 'breath' && Number.isFinite(peak) && peak < WEAK_PEAK;
   const res = scanner.selectAt(t, now, source === 'key' ? 0 : undefined, { weak });
   if (res.kind === 'opened') {
+    state.lastChoiceAt = now;
     beep(520, 90);
     renderHighlight();
     return;
@@ -567,9 +749,11 @@ function choose(row, cell) {
     el.classList.remove('chosen');
     void el.offsetWidth; // restart the animation
     el.classList.add('chosen');
+    setTimeout(() => el.classList.remove('chosen'), 450);
   }
   beep(880, 140);
   state.choices++;
+  state.lastChoiceAt = Date.now();
   perform(item.action, false);
   renderHighlight();
   updateFoot();
@@ -583,7 +767,8 @@ function perform(action, confirmed) {
     const again = signal.mode === 'camera' ? 'Breathe again' : 'Press Space again';
     const windowMs = settings.confirmMs;
     state.pending = { action, until: now + windowMs };
-    showBanner(`${again} within ${secs(windowMs)} to ${what}.`);
+    beep(440, 160);
+    showBanner(`${again} within ${secs(windowMs)} to ${what}.`, windowMs);
     setTimeout(() => {
       if (state.pending?.action === action) {
         state.pending = null;
@@ -596,17 +781,22 @@ function perform(action, confirmed) {
     case 'say':
       speak(action.text);
       announce(action.text);
+      showSaid(action.text);
       return;
     case 'chime':
       attentionChime();
       announce('Attention sound');
+      showBanner('Calling someone over. AirSwitch is not an emergency call or alarm.', 4000);
+      setTimeout(() => {
+        if (!state.pending && !state.paused) showBanner(null);
+      }, 4000);
       return;
     case 'undo': {
       const prev = undo.pop();
       if (prev !== null) state.text = prev;
       else state.text = state.page === 'letters' ? deleteChar(state.text) : deleteWord(state.text);
       announce('Undone');
-      renderBoard();
+      renderBoard(false, true);
       return;
     }
     case 'add':
@@ -620,7 +810,10 @@ function perform(action, confirmed) {
       break;
     case 'speak': {
       const out = forSpeech(state.text);
-      if (out) speak(out);
+      if (out) {
+        speak(out);
+        showSaid(out);
+      }
       announce(out || 'Nothing to say yet');
       return;
     }
@@ -629,20 +822,12 @@ function perform(action, confirmed) {
       break;
     case 'page':
       state.page = action.page;
-      renderBoard(true);
-      scanner.start(now);
+      renderBoard(true, true);
+      scanner.start(now, true);
       renderHighlight();
       return;
     case 'pause':
-      state.paused = true;
-      state.pausedSelectAt = -Infinity;
-      scanner.pause();
-      setSwitchStatus('paused', signal.mode === 'camera' ? 'Paused · two breaths to carry on' : 'Paused · press Space twice');
-      showBanner(
-        signal.mode === 'camera'
-          ? `Switch paused. Two breaths within ${secs(settings.resumeMs)} to carry on.`
-          : `Switch paused. Press Space twice within ${secs(settings.resumeMs)} to carry on.`,
-      );
+      pauseBoard(false);
       return;
     case 'stop':
       stopAll();
@@ -651,7 +836,21 @@ function perform(action, confirmed) {
       return;
   }
   if (state.text !== before) undo.push(before);
-  renderBoard();
+  renderBoard(false, true);
+}
+
+/** @param {boolean} resting  paused by itself after a long time with no choice */
+function pauseBoard(resting) {
+  state.paused = true;
+  state.pausedSelectAt = -Infinity;
+  scanner.pause();
+  $('screen-board').classList.add('paused');
+  renderHighlight();
+  beep(330, 200);
+  const camera = signal.mode === 'camera';
+  setSwitchStatus('paused', camera ? 'Paused · two breaths to carry on' : 'Paused · press Space twice');
+  const how = camera ? `Two breaths within ${secs(settings.resumeMs)}` : `Press Space twice within ${secs(settings.resumeMs)}`;
+  showBanner(`${resting ? 'Resting after a quiet while.' : 'Switch paused.'} ${how} to carry on (or click).`);
 }
 
 // Three rising notes, always played (even with tones off): it is how the person
@@ -661,7 +860,7 @@ function attentionChime() {
 }
 
 function updateFoot() {
-  $('foot-mode').textContent = signal.mode === 'keyboard' ? 'Space key switch (no camera)' : `Breath switch · fires at ${signal.ratio}×`;
+  $('foot-mode').textContent = signal.mode === 'keyboard' ? 'Space key switch (no camera)' : `Breath switch · sensitivity ${signal.ratio}`;
   $('foot-speed').textContent = `Scan ${(settings.stepMs / 1000).toFixed(1)} s`;
   $('foot-count').textContent = `${state.choices} ${state.choices === 1 ? 'choice' : 'choices'}`;
   const keyNote = $('foot-key');
@@ -731,18 +930,26 @@ function finishDrill() {
   const r = scoreDrill(d.prompts, d.selects, { windowMs: DRILL_WINDOW_MS, end: d.end });
   $('cue').dataset.state = 'done';
   $('cue-text').textContent = `${r.hits} / ${r.prompts}`;
-  $('drill-progress').textContent = '';
+  $('drill-progress').textContent = signal.mode === 'camera' ? 'One breath goes back to the board.' : 'Press Space to go back to the board.';
   const pct = (x) => (x == null ? '-' : `${Math.round(x * 100)}%`);
+  const camera = signal.mode === 'camera';
   let verdict;
-  if (r.hitRate >= 0.85 && r.falsePerMin < 1) verdict = 'Reliable at this sensitivity.';
-  else if (r.hitRate < 0.85) verdict = 'Some breaths were missed. Try bigger, quicker breaths, or a lower sensitivity number in Settings.';
-  else verdict = 'The switch fired on its own. Try a higher sensitivity number in Settings, and sit still.';
+  if (r.hitRate >= 0.85 && r.falsePerMin < 1) verdict = 'Met the target in this short test: at least 85% caught, and under 1 a minute on its own.';
+  else if (r.hitRate < 0.85) {
+    verdict = camera
+      ? 'Some breaths were missed. Try quicker, deeper breaths, or make the switch easier to trigger in Settings (a lower sensitivity number).'
+      : 'Some prompts were missed. A slower scan speed in Settings gives more time.';
+  } else {
+    verdict = camera
+      ? 'The switch fired on its own. Make it harder to trigger in Settings (a higher sensitivity number), and keep still.'
+      : 'Space was pressed outside the prompts.';
+  }
   if (r.firstHalfHitRate != null && r.secondHalfHitRate != null && r.secondHalfHitRate < r.firstHalfHitRate - 0.25) {
-    verdict += ' More were missed in the second half, which can mean tiredness: shorter sessions or a slower scan may help.';
+    verdict += ' More were missed in the second half: shorter sessions, more rests or a slower scan may help.';
   }
   const rows = [
     ['Caught', `${r.hits} of ${r.prompts} (${pct(r.hitRate)})`],
-    ['Fired on its own', `${r.falsePresses} (${r.falsePerMin.toFixed(1)} a minute)`],
+    [signal.mode === 'camera' ? 'Fired on its own' : 'Extra presses', `${r.falsePresses} (${r.falsePerMin.toFixed(1)} a minute)`],
     ['Typical time to respond', r.medianReactionMs == null ? '-' : `${(r.medianReactionMs / 1000).toFixed(1)} s`],
     ['First half / second half', `${pct(r.firstHalfHitRate)} / ${pct(r.secondHalfHitRate)}`],
   ];
@@ -772,6 +979,16 @@ function stopDrill() {
 
 // ---------- settings ----------
 function openSettings() {
+  state.settingsOpen = true;
+  if (state.screen === 'board' && !state.paused) {
+    scanner.pause();
+    renderHighlight();
+  }
+  // Camera-only settings mean nothing in Space-key mode.
+  const keyOnly = signal.mode === 'keyboard';
+  for (const el of document.querySelectorAll('#settings .cam-only')) el.hidden = keyOnly;
+  $('set-myphrases').value = settings.myPhrases;
+  $('set-autorest').checked = settings.autoRest;
   $('set-step').value = String(settings.stepMs / 1000);
   $('out-step').textContent = (settings.stepMs / 1000).toFixed(1);
   $('set-ratio').value = String(signal.ratio);
@@ -822,6 +1039,23 @@ function bindSettings() {
     saveSettings();
     updateBoardCam();
   });
+  $('settings').addEventListener('close', () => {
+    state.settingsOpen = false;
+    if (state.screen === 'board') {
+      renderBoard(true, true);
+      if (!state.paused) scanner.start(Date.now(), true);
+      renderHighlight();
+      updateFoot();
+    }
+  });
+  $('set-myphrases').addEventListener('input', (e) => {
+    settings.myPhrases = e.target.value.slice(0, 600);
+    saveSettings();
+  });
+  $('set-autorest').addEventListener('change', (e) => {
+    settings.autoRest = e.target.checked;
+    saveSettings();
+  });
   $('set-breathonly').addEventListener('change', (e) => {
     settings.breathOnly = e.target.checked;
     saveSettings();
@@ -869,18 +1103,42 @@ function frame() {
   const snap = signal.snapshot();
   if (state.signalView) {
     drawSignal($('signal-canvas'), trace, { selects: state.selects });
+    const steady = signal.breathingRate()?.stable;
     $('sv-stats').textContent = snap
-      ? `${cameraReadout()} · switch ${snap.state} · fires at ${signal.ratio}× normal rise · trace direction ${signal.polarity > 0 ? '+' : '−'} · learned ${(snap.learnedMs / 1000).toFixed(0)} s`
+      ? `${cameraReadout()} · switch ${snap.state} · fires at ${signal.ratio}× normal rise · trace direction ${signal.polarity > 0 ? '+' : '−'} · learned ${(snap.learnedMs / 1000).toFixed(0)} s · SDK says the signal is ${steady ? 'steady' : 'settling'}`
       : '';
   }
+  if (state.screen === 'board') watchBoardSignal();
   if (state.screen === 'setup') setupProgress();
   if (state.switchState === 'learning' && state.screen !== 'setup' && snap && snap.state !== 'warming') {
     setSwitchStatus('ready', readyText());
   }
 }
 
+/** On the board: warn when the camera can't see well enough, or the signal stops. */
+function watchBoardSignal() {
+  const lost = signal.msSinceMetrics() > 3000;
+  const picture = signal.picture();
+  let warn = null;
+  if (lost) warn = 'No signal from the camera. Helper: check the camera and light.';
+  else if (!picture.ok) warn = `Switch held: ${picture.hint || 'face and chest not in view'}`;
+  setBoardWarn(warn);
+  const steady = !!signal.breathingRate()?.stable;
+  const text = lost ? 'Signal: none' : steady ? 'Signal: steady' : 'Signal: settling';
+  if ($('cam-signal').textContent !== text) {
+    $('cam-signal').textContent = text;
+    $('cam-signal').dataset.state = lost ? 'lost' : steady ? 'steady' : 'settling';
+  }
+}
+
 setInterval(() => {
-  if (state.screen === 'board' && !state.paused && scanner.tick(Date.now())) renderHighlight();
+  if (state.screen !== 'board' || state.paused || state.settingsOpen) return;
+  const now = Date.now();
+  if (settings.autoRest && !state.pending && now - state.lastChoiceAt > REST_AFTER_MS) {
+    pauseBoard(true);
+    return;
+  }
+  if (scanner.tick(now)) renderHighlight();
 }, 40);
 
 // ---------- input ----------
@@ -922,8 +1180,10 @@ for (const id of ['grid', 'controls']) {
       resumeBoard(Date.now());
       return;
     }
+    if (state.settingsOpen) return;
     countChoice('click');
     showTrigger('click');
+    state.sinceSaid++;
     const r = Number(el.dataset.r);
     const c = Number(el.dataset.c);
     const item = state.rows[r]?.[c];
@@ -933,7 +1193,7 @@ for (const id of ['grid', 'controls']) {
     if (confirming) perform(item.action, true);
     else choose(r, c);
     if (state.screen === 'board' && !state.paused) {
-      scanner.start(Date.now());
+      scanner.start(Date.now(), true);
       renderHighlight();
     }
   });
@@ -949,8 +1209,8 @@ window.addEventListener('beforeunload', () => signal.stop());
   if (!config.hasKey) {
     $('key-status').hidden = false;
     $('key-status').textContent =
-      'No API key found. Paste it into app/.env (SMARTSPECTRA_API_KEY=...) and restart. The Space key mode works without one.';
+      'No API key found. Paste it into the .env file in the AirSwitch folder (SMARTSPECTRA_API_KEY=...) and restart. The Space key mode works without one.';
   }
   requestAnimationFrame(frame);
-  $('btn-camera').focus();
+  $('start-title').focus({ focusVisible: false });
 })();

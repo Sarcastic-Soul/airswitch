@@ -1,21 +1,34 @@
 // Board pages. Each row is scanned as a group, then its cells one by one.
 // Actions:
-//   say    speak now, leave the message alone (quick replies)
+//   say    speak now, leave the message alone (quick replies, whole requests)
+//   chime  play an attention sound (to call someone over; not an emergency call)
 //   add    add words to the message
 //   char   add one letter or mark (letter board)
 //   word   complete the current word with a suggestion (filled in at render time)
-//   speak / delete / clear / page / pause / stop   controls
+//   speak / undo / clear / page / pause / stop   controls
 
-const say = (label) => ({ label, action: { type: 'say', text: label } });
+const say = (label, text = label) => ({ label, action: { type: 'say', text } });
 const add = (label, text = label) => ({ label, action: { type: 'add', text } });
 const ch = (c, label = c) => ({ label, action: { type: 'char', ch: c } });
 
+// Phrases page. Whole sentences come first: open the row, pick, and it is said, in
+// two breaths. Building "I would like" + "water" + Speak takes about six.
+// Rows 1-2 speak at once; rows 3-4 build a message.
 export const PHRASES = [
-  [say('Yes'), say('No'), say('Wait'), say('Thank you')],
-  [add('I would like'), add('water'), add('some tea'), add('to rest')],
-  [add('I am'), add('too warm'), add('too cold'), add('uncomfortable')],
-  [add('Please'), add('call someone'), add('turn on the light'), add('open the window')],
+  [say('Yes'), say('No'), say('One moment', 'One moment, I am typing.'), say('Thank you'), say('Not that', 'Not that, sorry.')],
+  [
+    { label: 'Get attention', icon: 'ph-bell-simple-ringing', action: { type: 'chime' } },
+    say('Please come here', 'Please come here.'),
+    say('I am too warm', 'I am too warm.'),
+    say('I am too cold', 'I am too cold.'),
+    say('Please move me', 'Please move me.'),
+  ],
+  [add('I would like'), add('I do not want'), add('Please'), add('Can you'), add('I am')],
+  [add('water'), add('some tea'), add('to rest'), add('turn on the light'), add('open the window')],
 ];
+
+/** Rows on this page that speak as soon as they are picked. */
+export const speaksAtOnce = (row) => row.length > 0 && row.every((i) => ['say', 'chime'].includes(i.action.type));
 
 export const LETTERS = [
   'ETAOIN'.split('').map((c) => ch(c)),
@@ -27,13 +40,14 @@ export const LETTERS = [
 
 /**
  * Controls row, shared by both pages. Destructive ones ask for a second breath.
+ * Undo takes back the last change to the message (a word, a letter, even Clear).
  * @param {'phrases' | 'letters'} page
  * @param {boolean} [camera=true]
  */
 export function controls(page, camera = true) {
   return [
     { label: 'Speak', icon: 'ph-speaker-high', action: { type: 'speak' } },
-    { label: page === 'letters' ? 'Delete letter' : 'Delete', icon: 'ph-backspace', action: { type: 'delete' } },
+    { label: 'Undo', icon: 'ph-arrow-counter-clockwise', action: { type: 'undo' } },
     { label: 'Clear', icon: 'ph-eraser', action: { type: 'clear', confirm: true } },
     page === 'letters'
       ? { label: 'Phrases', icon: 'ph-chat-text', action: { type: 'page', page: 'phrases' } }

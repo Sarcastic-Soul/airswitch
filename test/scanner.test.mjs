@@ -74,3 +74,32 @@ test('pause stops the highlight and ignores selects', () => {
   sc.resume(6000);
   assert.equal(sc.tick(7000), true);
 });
+
+test('a row opened by a weak press closes after one loop', () => {
+  const sc = setup([4, 4, 1]);
+  sc.tick(1000); // row 1
+  assert.deepEqual(sc.selectAt(1100, 1100, 0, { weak: true }), { kind: 'opened', row: 1 });
+  // First cell 1.5 steps, then 3 more cells: one loop is over at 1100 + 1500 + 3000.
+  for (let t = 1200; t < 5600; t += 100) sc.tick(t);
+  assert.equal(sc.current().level, 'cells');
+  sc.tick(5600);
+  assert.deepEqual(sc.current(), { level: 'rows', row: 2, cell: 0 });
+});
+
+test('a normal press keeps the row open for two loops', () => {
+  const sc = setup([4, 4, 1]);
+  sc.tick(1000);
+  sc.selectAt(1100, 1100, 0);
+  for (let t = 1200; t <= 5600; t += 100) sc.tick(t);
+  assert.equal(sc.current().level, 'cells');
+});
+
+test('after a choice the first row stays longer', () => {
+  const sc = createScanner({ stepMs: STEP, firstStepFactor: 1.5, cellLoops: 2, leadMs: 250, afterPickMs: 1000 });
+  sc.setLayout([4, 4, 1], 0);
+  sc.start(0);
+  sc.selectAt(100, 100, 0); // open row 0
+  assert.deepEqual(sc.selectAt(200, 200, 0), { kind: 'chosen', row: 0, cell: 0 });
+  assert.equal(sc.tick(2100), false); // 1 step + 1 s extra
+  assert.equal(sc.tick(2200), true);
+});

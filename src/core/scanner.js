@@ -13,6 +13,9 @@
  * @property {number} [stepMs=1500]          time on each row or cell
  * @property {number} [firstStepFactor=1.5]  the first cell of an opened row stays this much longer
  * @property {number} [cellLoops=2]          loops through a row's cells with no select before going back to rows
+ * @property {number} [weakLoops=1]          loops for a row opened by a weak press (maybe a sigh, not a choice)
+ * @property {number} [afterPickMs=1000]     extra time on the first row after a choice, so the next
+ *                                           breath (which can't come for ~1.2 s) can still reach it
  * @property {number} [leadMs=250]           how far before the select time to look up the highlight
  * @property {number} [historyMs=6000]       how much highlight history to keep
  */
@@ -28,7 +31,7 @@
  * @param {ScannerOptions} [options]
  */
 export function createScanner(options = {}) {
-  const opts = { stepMs: 1500, firstStepFactor: 1.5, cellLoops: 2, leadMs: 250, historyMs: 6000, ...options };
+  const opts = { stepMs: 1500, firstStepFactor: 1.5, cellLoops: 2, weakLoops: 1, afterPickMs: 1000, leadMs: 250, historyMs: 6000, ...options };
 
   /** @type {number[]} cells per row */
   let rows = [];
@@ -36,6 +39,7 @@ export function createScanner(options = {}) {
   let hl = { level: 'rows', row: 0, cell: 0 };
   let nextAt = Infinity;
   let cellSteps = 0;
+  let rowLoops = opts.cellLoops;
   let paused = true;
   /** @type {Array<{ t: number, hl: Highlight }>} */
   let history = [];
@@ -46,15 +50,16 @@ export function createScanner(options = {}) {
     while (history.length > 1 && history[1].t <= cut) history.shift();
   }
 
-  function goRows(row, now) {
+  function goRows(row, now, extraMs = 0) {
     hl = { level: 'rows', row: rows.length ? row % rows.length : 0, cell: 0 };
-    nextAt = now + opts.stepMs;
+    nextAt = now + opts.stepMs + extraMs;
     record(now);
   }
 
-  function openRow(row, now) {
+  function openRow(row, now, loops) {
     hl = { level: 'cells', row, cell: 0 };
     cellSteps = 0;
+    rowLoops = loops;
     nextAt = now + opts.stepMs * opts.firstStepFactor;
     record(now);
   }
@@ -118,7 +123,7 @@ export function createScanner(options = {}) {
       }
       const count = rows[hl.row];
       cellSteps++;
-      if (cellSteps >= count * opts.cellLoops) {
+      if (cellSteps >= count * rowLoops) {
         // Nothing chosen: close the row and carry on with the next one.
         goRows(hl.row + 1, now);
         return true;
@@ -134,20 +139,22 @@ export function createScanner(options = {}) {
      * @param {number} t  time of the press, same clock as `now`
      * @param {number} now
      * @param {number} [leadMs]  defaults to the breath lead; 0 for a key press
+     * @param {{ weak?: boolean }} [how]  weak: a barely-over-the-line press. If it opens a row,
+     *   the row closes after `weakLoops` loops, so a sigh that opened a row costs less time.
      * @returns {SelectResult}
      */
-    selectAt(t, now, leadMs = opts.leadMs) {
+    selectAt(t, now, leadMs = opts.leadMs, how = {}) {
       if (paused || !rows.length) return { kind: 'ignored' };
       const at = highlightAt(t - leadMs);
       if (at.level === 'rows') {
         if (rows[at.row] === 1) {
-          goRows(0, now);
+          goRows(0, now, opts.afterPickMs);
           return { kind: 'chosen', row: at.row, cell: 0 };
         }
-        openRow(at.row, now);
+        openRow(at.row, now, how.weak ? opts.weakLoops : opts.cellLoops);
         return { kind: 'opened', row: at.row };
       }
-      goRows(0, now);
+      goRows(0, now, opts.afterPickMs);
       return { kind: 'chosen', row: at.row, cell: at.cell };
     },
 

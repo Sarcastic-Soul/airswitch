@@ -40,7 +40,7 @@ import { percentile } from './stats.js';
  * `gestureEnd` fires when the switch re-arms after a select or blocked gesture, with the
  * biggest rise seen during it as a multiple of the normal rise (used for calibration).
  * @typedef {{ type: 'ready', t: number }
- *   | { type: 'select', t: number, strength: number }
+ *   | { type: 'select', t: number, strength: number, peakRatio: number }
  *   | { type: 'suppressed', t: number, strength: number, reason: string, peakRatio?: number }
  *   | { type: 'gestureEnd', t: number, peakRatio: number }} SwitchEvent
  */
@@ -162,7 +162,7 @@ export function createBreathSwitch(options = {}) {
         events.push(
           reason
             ? { type: 'suppressed', t: cross.t, strength: cross.strength, reason, peakRatio }
-            : { type: 'select', t: cross.t, strength: cross.strength },
+            : { type: 'select', t: cross.t, strength: cross.strength, peakRatio },
         );
         state = 'refractory';
         refractoryUntil = Math.max(t, cross.t + opts.refractoryMs);

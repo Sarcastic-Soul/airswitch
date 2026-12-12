@@ -32,7 +32,7 @@ export const ERROR_TEXT = {
 
 /**
  * @param {object} handlers
- * @param {(e: { t: number, source: 'breath' | 'key', strength?: number }) => void} handlers.onSelect
+ * @param {(e: { t: number, source: 'breath' | 'key', strength?: number, peak?: number }) => void} handlers.onSelect
  * @param {(e: import('../core/breath-switch.js').SwitchEvent) => void} [handlers.onSwitch]  ready, suppressed, gestureEnd
  * @param {(v: { ok: boolean, code: number, hint: string }) => void} [handlers.onValidation]
  * @param {(talking: boolean) => void} [handlers.onTalking]
@@ -83,8 +83,10 @@ export function createSignal(handlers) {
       const suppress = gate.isActive(t) ? 'talking' : !validationOk ? 'framing' : null;
       for (const ev of sw.push(t, v, { suppress })) {
         if (ev.type === 'select') {
-          log({ k: 'sel', at: ev.t, strength: ev.strength });
-          handlers.onSelect({ t: ev.t, source: 'breath', strength: ev.strength });
+          log({ k: 'sel', at: ev.t, strength: ev.strength, peakRatio: ev.peakRatio });
+          // How far past the select line the breath peaked (1 = just reached it).
+          const peak = ev.peakRatio / ratio;
+          handlers.onSelect({ t: ev.t, source: 'breath', strength: ev.strength, peak });
         } else {
           handlers.onSwitch?.(ev);
         }

@@ -2,20 +2,21 @@
 import { createSignal } from './signal.js';
 import { speak, stopSpeaking, tone } from './speech.js';
 import { drawStrip, drawSignal } from './strip.js';
-import { rowsFor } from './pages.js';
+import { rowsFor, speaksAtOnce } from './pages.js';
 import { createScanner } from '../core/scanner.js';
-import { appendWords, appendChar, completeWord, deleteChar, deleteWord, predict, forSpeech } from '../core/composer.js';
+import { appendWords, appendChar, completeWord, deleteChar, deleteWord, predict, forSpeech, createUndo } from '../core/composer.js';
 import { makePromptTimes, scoreDrill } from '../core/drill.js';
 import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO, DEFAULT_MAX_PEAK } from '../core/calibrate.js';
 
 const $ = (id) => document.getElementById(id);
-const CONFIRM_MS = 4000;
-const RESUME_MS = 3000;
 const DRILL_WINDOW_MS = 3000;
+// A breath that only just reached the select line (peak under this many times the
+// line) is "weak": if it opens a row, the row closes after one loop instead of two.
+const WEAK_PEAK = 1.3;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
-const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium', boardCam: true };
+const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium', boardCam: true, breathOnly: false, confirmMs: 4000, resumeMs: 3000 };
 const settings = (() => {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
@@ -35,6 +36,8 @@ const state = {
   pausedSelectAt: -Infinity,
   pending: /** @type {null | { action: any, until: number }} */ (null),
   choices: 0,
+  // What made each choice on the board, shown on the camera tile.
+  counts: { breath: 0, key: 0, click: 0 },
   selects: /** @type {number[]} */ ([]),
   switchState: 'off',
   setup: { phase: 'frame', peaks: /** @type {number[]} */ ([]), lastHint: '', lastSpokenAt: 0, hintTimer: 0, awaitingPeak: false },
@@ -43,6 +46,10 @@ const state = {
 };
 
 const scanner = createScanner({ stepMs: settings.stepMs });
+const undo = createUndo();
+const secs = (ms) => `${Math.round(ms / 1000)} seconds`;
+/** Breath only: the Space key and clicks on the board are off (camera mode). */
+const breathOnly = () => settings.breathOnly && signal.mode === 'camera';
 
 // ---------- helpers ----------
 function show(screen) {
@@ -85,8 +92,11 @@ const signal = createSignal({
   onSelect(e) {
     state.selects.push(e.t);
     if (state.selects.length > 50) state.selects.shift();
-    if (state.screen === 'board') showTrigger(e.source);
-    if (state.screen === 'board') boardSelect(e.t, e.source);
+    if (state.screen === 'board') {
+      showTrigger(e.source);
+      countChoice(e.source);
+      boardSelect(e.t, e.source, e.peak);
+    }
     else if (state.screen === 'practice') drillSelect(e.t);
     else if (state.screen === 'setup' && state.setup.phase === 'calib') {
       state.setup.awaitingPeak = true;
@@ -144,6 +154,7 @@ async function startCamera() {
   try {
     show('setup');
     resetSetup();
+    resetCounts();
     setCamera(true);
     setSwitchStatus('learning', 'Getting ready');
     signal.setRatio(settings.ratio);
@@ -165,6 +176,7 @@ async function startCamera() {
 async function startKeyboard() {
   $('start-error').hidden = true;
   await signal.start({ mode: 'keyboard' });
+  resetCounts();
   setCamera(false);
   setSwitchStatus('ready', readyText());
   enterBoard();
@@ -362,15 +374,30 @@ function updateBoardCam() {
 let triggerTimer = 0;
 function showTrigger(source) {
   const badge = $('cam-badge');
-  badge.textContent = source === 'key' ? 'Space key' : 'Breath';
-  badge.classList.toggle('key', source === 'key');
+  badge.textContent = { breath: 'Breath', key: 'Space key', click: 'Click' }[source] ?? source;
+  badge.classList.toggle('key', source !== 'breath');
   badge.hidden = false;
-  $('board-cam').classList.toggle('fired', source !== 'key');
+  $('board-cam').classList.toggle('fired', source === 'breath');
   clearTimeout(triggerTimer);
   triggerTimer = setTimeout(() => {
     badge.hidden = true;
     $('board-cam').classList.remove('fired');
   }, 900);
+}
+
+function resetCounts() {
+  state.counts = { breath: 0, key: 0, click: 0 };
+  renderCounts();
+}
+
+function countChoice(source) {
+  state.counts[source] = (state.counts[source] ?? 0) + 1;
+  renderCounts();
+}
+
+function renderCounts() {
+  const { breath, key, click } = state.counts;
+  $('cam-count').textContent = `Breath ${breath} · Space key ${key} · Click ${click}`;
 }
 
 function enterBoard() {
@@ -412,7 +439,18 @@ function renderBoard(relayout = false) {
         el.setAttribute('role', 'row');
         const n = document.createElement('span');
         n.className = 'n';
-        n.textContent = String(r + 1).padStart(2, '0');
+        const num = document.createElement('span');
+        num.className = 'num';
+        num.textContent = String(r + 1).padStart(2, '0');
+        n.append(num);
+        if (speaksAtOnce(row)) {
+          // These rows speak as soon as a cell is picked.
+          el.classList.add('says');
+          const icon = document.createElement('i');
+          icon.className = 'ph ph-speaker-simple-high';
+          icon.title = 'Speaks at once';
+          n.append(icon);
+        }
         el.append(n, ...row.map((_, c) => cellEl(r, c)));
         return el;
       }),
@@ -426,7 +464,14 @@ function renderBoard(relayout = false) {
   // Labels change as the message changes (word suggestions).
   [...grid.children].forEach((rowEl, r) => {
     rowEl.querySelectorAll('.cell').forEach((c, i) => {
-      c.textContent = body[r][i].label;
+      const item = body[r][i];
+      c.textContent = item.label;
+      if (item.icon) {
+        const icon = document.createElement('i');
+        icon.className = `ph ${item.icon}`;
+        icon.setAttribute('aria-hidden', 'true');
+        c.prepend(icon);
+      }
     });
   });
   [...$('controls').children].forEach((c, i) => {
@@ -469,7 +514,17 @@ function showBanner(text) {
   $('banner').textContent = text ?? '';
 }
 
-function boardSelect(t, source) {
+function resumeBoard(now) {
+  state.paused = false;
+  scanner.resume(now);
+  showBanner(null);
+  setSwitchStatus('ready', readyText());
+  beep(660, 120);
+  announce('Switch on again');
+  renderHighlight();
+}
+
+function boardSelect(t, source, peak) {
   const now = Date.now();
   // A second breath confirms Clear or Stop camera.
   if (state.pending) {
@@ -483,22 +538,18 @@ function boardSelect(t, source) {
     }
   }
   if (state.paused) {
-    if (t - state.pausedSelectAt <= RESUME_MS) {
-      state.paused = false;
-      scanner.resume(now);
-      showBanner(null);
-      setSwitchStatus('ready', readyText());
-      beep(660, 120);
-      announce('Switch on again');
-      renderHighlight();
+    if (t - state.pausedSelectAt <= settings.resumeMs) {
+      resumeBoard(now);
     } else {
       state.pausedSelectAt = t;
-      showBanner(signal.mode === 'camera' ? 'One more breath within 3 seconds to carry on.' : 'Press Space once more within 3 seconds to carry on.');
+      const within = secs(settings.resumeMs);
+      showBanner(signal.mode === 'camera' ? `One more breath within ${within} to carry on.` : `Press Space once more within ${within} to carry on.`);
       beep(440, 80);
     }
     return;
   }
-  const res = scanner.selectAt(t, now, source === 'key' ? 0 : undefined);
+  const weak = source === 'breath' && Number.isFinite(peak) && peak < WEAK_PEAK;
+  const res = scanner.selectAt(t, now, source === 'key' ? 0 : undefined, { weak });
   if (res.kind === 'opened') {
     beep(520, 90);
     renderHighlight();
@@ -526,17 +577,19 @@ function choose(row, cell) {
 
 function perform(action, confirmed) {
   const now = Date.now();
+  const before = state.text;
   if (action.confirm && !confirmed && !(action.type === 'clear' && !state.text)) {
     const what = action.type === 'stop' ? (signal.mode === 'camera' ? 'turn off the camera' : 'stop') : 'clear the message';
     const again = signal.mode === 'camera' ? 'Breathe again' : 'Press Space again';
-    state.pending = { action, until: now + CONFIRM_MS };
-    showBanner(`${again} within 4 seconds to ${what}.`);
+    const windowMs = settings.confirmMs;
+    state.pending = { action, until: now + windowMs };
+    showBanner(`${again} within ${secs(windowMs)} to ${what}.`);
     setTimeout(() => {
       if (state.pending?.action === action) {
         state.pending = null;
         showBanner(null);
       }
-    }, CONFIRM_MS + 100);
+    }, windowMs + 100);
     return;
   }
   switch (action.type) {
@@ -544,6 +597,18 @@ function perform(action, confirmed) {
       speak(action.text);
       announce(action.text);
       return;
+    case 'chime':
+      attentionChime();
+      announce('Attention sound');
+      return;
+    case 'undo': {
+      const prev = undo.pop();
+      if (prev !== null) state.text = prev;
+      else state.text = state.page === 'letters' ? deleteChar(state.text) : deleteWord(state.text);
+      announce('Undone');
+      renderBoard();
+      return;
+    }
     case 'add':
       state.text = appendWords(state.text, action.text);
       break;
@@ -559,9 +624,6 @@ function perform(action, confirmed) {
       announce(out || 'Nothing to say yet');
       return;
     }
-    case 'delete':
-      state.text = state.page === 'letters' ? deleteChar(state.text) : deleteWord(state.text);
-      break;
     case 'clear':
       state.text = '';
       break;
@@ -576,7 +638,11 @@ function perform(action, confirmed) {
       state.pausedSelectAt = -Infinity;
       scanner.pause();
       setSwitchStatus('paused', signal.mode === 'camera' ? 'Paused · two breaths to carry on' : 'Paused · press Space twice');
-      showBanner(signal.mode === 'camera' ? 'Switch paused. Two quick breaths within 3 seconds to carry on.' : 'Switch paused. Press Space twice within 3 seconds to carry on.');
+      showBanner(
+        signal.mode === 'camera'
+          ? `Switch paused. Two breaths within ${secs(settings.resumeMs)} to carry on.`
+          : `Switch paused. Press Space twice within ${secs(settings.resumeMs)} to carry on.`,
+      );
       return;
     case 'stop':
       stopAll();
@@ -584,13 +650,23 @@ function perform(action, confirmed) {
     default:
       return;
   }
+  if (state.text !== before) undo.push(before);
   renderBoard();
+}
+
+// Three rising notes, always played (even with tones off): it is how the person
+// calls someone over. Not an alarm or an emergency call.
+function attentionChime() {
+  [660, 880, 1100].forEach((f, i) => setTimeout(() => tone(f, 260, 0.3), i * 280));
 }
 
 function updateFoot() {
   $('foot-mode').textContent = signal.mode === 'keyboard' ? 'Space key switch (no camera)' : `Breath switch · fires at ${signal.ratio}×`;
   $('foot-speed').textContent = `Scan ${(settings.stepMs / 1000).toFixed(1)} s`;
   $('foot-count').textContent = `${state.choices} ${state.choices === 1 ? 'choice' : 'choices'}`;
+  const keyNote = $('foot-key');
+  keyNote.classList.toggle('chip', breathOnly());
+  keyNote.innerHTML = breathOnly() ? 'Breath only · Space key and clicks off' : '<kbd>Space</kbd> also selects';
   $('btn-signal').hidden = signal.mode !== 'camera';
 }
 
@@ -706,6 +782,11 @@ function openSettings() {
   $('set-night').checked = settings.night;
   $('set-camsize').value = settings.cameraSize;
   $('set-boardcam').checked = settings.boardCam;
+  $('set-breathonly').checked = settings.breathOnly;
+  $('set-confirm').value = String(settings.confirmMs / 1000);
+  $('out-confirm').textContent = String(settings.confirmMs / 1000);
+  $('set-resume').value = String(settings.resumeMs / 1000);
+  $('out-resume').textContent = String(settings.resumeMs / 1000);
   $('settings').showModal();
 }
 
@@ -741,6 +822,21 @@ function bindSettings() {
     saveSettings();
     updateBoardCam();
   });
+  $('set-breathonly').addEventListener('change', (e) => {
+    settings.breathOnly = e.target.checked;
+    saveSettings();
+    updateFoot();
+  });
+  for (const [id, key] of [
+    ['confirm', 'confirmMs'],
+    ['resume', 'resumeMs'],
+  ]) {
+    $(`set-${id}`).addEventListener('input', (e) => {
+      settings[key] = Math.round(Number(e.target.value) * 1000);
+      $(`out-${id}`).textContent = String(settings[key] / 1000);
+      saveSettings();
+    });
+  }
   $('set-camsize').addEventListener('change', (e) => {
     settings.cameraSize = e.target.value;
     saveSettings();
@@ -793,7 +889,7 @@ window.addEventListener('keydown', (e) => {
   const live = state.screen === 'board' || state.screen === 'practice';
   if (e.key === ' ' && live) {
     e.preventDefault();
-    if (!e.repeat) signal.keyPress();
+    if (!e.repeat && !breathOnly()) signal.keyPress();
   } else if (e.key === 'Escape' && signal.mode !== 'off') {
     e.preventDefault();
     stopAll();
@@ -820,7 +916,14 @@ $('btn-signal').addEventListener('click', () => toggleSignalView());
 for (const id of ['grid', 'controls']) {
   $(id).addEventListener('click', (e) => {
     const el = e.target.closest('.cell');
-    if (!el || state.paused) return;
+    if (!el || breathOnly()) return;
+    if (state.paused) {
+      // A helper can carry on with a click or tap (Pause must be undoable without the switch).
+      resumeBoard(Date.now());
+      return;
+    }
+    countChoice('click');
+    showTrigger('click');
     const r = Number(el.dataset.r);
     const c = Number(el.dataset.c);
     const item = state.rows[r]?.[c];

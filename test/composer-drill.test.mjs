@@ -76,3 +76,26 @@ test('calibration sets the threshold at about half a deliberate breath', () => {
   assert.equal(weak.ok, false);
   assert.deepEqual(ratioFromPeaks([]), { ratio: DEFAULT_RATIO, maxPeak: 12, typical: null, ok: false });
 });
+
+test('undo history takes back changes in order, with a limit', async () => {
+  const { createUndo } = await import('../src/core/composer.js');
+  const u = createUndo(2);
+  assert.equal(u.pop(), null);
+  u.push('a');
+  u.push('ab');
+  u.push('abc');
+  assert.equal(u.size, 2);
+  assert.equal(u.pop(), 'abc');
+  assert.equal(u.pop(), 'ab');
+  assert.equal(u.pop(), null);
+});
+
+test('board pages stay small enough for one switch', async () => {
+  const { rowsFor, PHRASES, speaksAtOnce } = await import('../src/renderer/pages.js');
+  assert.ok(PHRASES.length <= 5);
+  for (const row of PHRASES) assert.ok(row.length <= 5);
+  // The first two phrase rows speak at once; the next two build a message.
+  assert.deepEqual(PHRASES.map(speaksAtOnce), [true, true, false, false]);
+  const ctrl = rowsFor('phrases').at(-1).map((c) => c.action.type);
+  assert.deepEqual(ctrl, ['speak', 'undo', 'clear', 'page', 'pause', 'stop']);
+});

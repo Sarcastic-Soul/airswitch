@@ -100,6 +100,7 @@ test('a select reports when the breath crossed the line, not when it was decided
   assert.ok(select, 'no select');
   assert.ok(decidedAt > select.t, 'decided after the crossing');
   assert.ok((select.t - t0) / 1000 - 30 < 0.6, 'crossing time is early in the breath');
+  assert.ok(select.peakRatio > 1, 'reports how big the breath got');
 });
 
 test('talking that starts while a breath is being decided blocks it', () => {

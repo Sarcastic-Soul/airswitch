@@ -10,6 +10,9 @@ people who set it up for them. Built for the DEV.to Presage SmartSpectra SDK Cha
 Two). It is an access tool and a prototype, not a medical device. It makes no health readings,
 and it has not yet been tried by the people it is meant for.
 
+**AirSwitch is not an emergency call or alarm system.** Keep another way to call for help
+within reach.
+
 ## What it does
 
 - **Start screen:** says what the camera is used for before it turns on. Nothing starts until
@@ -17,17 +20,30 @@ and it has not yet been tried by the people it is meant for.
 - **Setup:** spoken hints until face and chest are in view, about 10 s of normal breathing so
   the switch learns your breathing, then three practice breaths that set the sensitivity.
 - **Board:** row-column scanning. A breath opens the highlighted row, a second breath picks the
-  cell. Quick replies (Yes, No, Wait, Thank you) are spoken at once; phrase pieces and letters
-  build a message, with word suggestions on the letter page. Controls: Speak, Delete, Clear,
-  Letters/Phrases, Pause, Stop camera. Clear and Stop ask for a second breath within 4 s.
-  Pause ignores single breaths; two within 3 s carry on.
+  cell. On the Phrases page the first two rows speak at once (marked with a speaker): quick
+  replies (Yes, No, "One moment, I am typing", Thank you, "Not that, sorry") and whole requests
+  ("I am too warm", "Please move me", and **Get attention**, a chime to call someone over). So a
+  common request takes two breaths instead of about six. The next rows build a message from
+  phrase pieces; the Letters page spells, with word suggestions.
+- **Controls:** Speak, Undo, Clear, Letters/Phrases, Pause, Stop camera. Undo takes back the last
+  change to the message (a phrase, a letter, even Clear). Clear and Stop ask for a second
+  breath (4 s by default); Pause ignores single breaths, and two within 3 s carry on. Both
+  times can be lengthened in Settings, and a click or tap also carries on after Pause.
+- **Mistakes cost less:** a breath that only just reaches the line and opens a row (often a
+  sigh) closes the row after one loop instead of two. After each choice the first row stays
+  up an extra second, because the next breath can't come for about 1.2 s.
+- **Camera on the board:** a small camera picture and breathing strip, a badge saying what made
+  each choice (Breath, Space key or Click), and a running count of each.
 - **Practice drill:** 12 prompts at random times. Shows how many breaths were caught, how often
   the switch fired on its own, and whether the second half went worse than the first.
-- **Settings:** scan speed, sensitivity, read-out of each highlighted item, spoken hints,
-  tones, night colours, trace direction. Kept on this computer.
+- **Settings:** scan speed, sensitivity, confirm and carry-on times, read-out of each
+  highlighted item, spoken hints, tones, night colours, camera on the board, trace direction,
+  and **Breath only**, which turns off the Space key and clicking on the board (for demos and
+  testing; Esc still stops). Kept on this computer.
 - **Signal view** (`D`): the live chest trace, the rise against the select line, and every
   select, for a helper tuning it.
-- The Space key works as the switch everywhere. Cells can also be clicked or tapped.
+- The Space key works as the switch everywhere (unless Breath only is on). Cells can also be
+  clicked or tapped.
 
 ## Requirements
 

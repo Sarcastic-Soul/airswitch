@@ -78,3 +78,25 @@ export function forSpeech(text) {
   const t = text.trim().replace(/\bi\b/g, 'I');
   return t ? t[0].toUpperCase() + t.slice(1) : '';
 }
+
+/**
+ * Undo history for the message: keeps earlier versions so the last change (a word,
+ * a letter, even Clear) can be taken back with one choice.
+ * @param {number} [limit=50]
+ */
+export function createUndo(limit = 50) {
+  /** @type {string[]} */
+  const stack = [];
+  return {
+    /** Remember the message as it was before a change. @param {string} before */
+    push(before) {
+      stack.push(before);
+      if (stack.length > limit) stack.shift();
+    },
+    /** The message before the last change, or null if there is nothing to undo. */
+    pop: () => stack.pop() ?? null,
+    get size() {
+      return stack.length;
+    },
+  };
+}

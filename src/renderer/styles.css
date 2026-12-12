@@ -148,6 +148,13 @@ button:disabled { opacity: 0.4; cursor: default; }
 }
 .cam-badge.key { background: var(--ink); color: var(--bg); }
 .cam-tile.fired video { outline: 6px solid var(--accent); outline-offset: -6px; }
+.cam-count { margin: 0 10px 8px; font: 500 14px 'Atkinson Hyperlegible Mono', monospace; color: var(--soft); }
+.foot .chip { background: var(--ink); color: var(--bg); padding: 3px 10px; font-weight: 600; }
+.facts li.caution { border-bottom: 0; }
+.facts li.caution i { color: var(--danger); }
+.row.says .n { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; }
+.row.says .n i { font-size: 18px; }
+.cell i { margin-right: 10px; flex: none; }
 .grid { padding: 0 32px; overflow: auto; display: flex; flex-direction: column; }
 .row { display: flex; border-bottom: 1px solid var(--rule); min-height: 84px; flex: 1 1 0; max-height: 150px; }
 .row .n { width: 64px; flex: none; display: flex; align-items: center; color: var(--soft); font: 500 15px 'Atkinson Hyperlegible Mono', monospace; }
@@ -159,7 +166,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .page-letters .row.words .cell { justify-content: flex-start; padding: 0 18px; font-size: 30px; font-weight: 600; font-style: italic; }
 .row.on { background: var(--row); }
 .row.on .n { color: var(--ink); font-weight: 800; }
-.row.on .n::after { content: ' ▸'; }
+.row.on .n .num::after { content: ' ▸'; }
 .cell.on { background: var(--accent); color: var(--accent-ink); outline: 5px solid var(--ink); outline-offset: -5px; }
 .cell.chosen { animation: chosen 0.45s ease-out; }
 @keyframes chosen { from { background: var(--ink); color: var(--bg); } }

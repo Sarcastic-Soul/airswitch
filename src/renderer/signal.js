@@ -136,9 +136,16 @@ export function createSignal(handlers) {
       }
       // Open the camera ourselves so we choose the picture size; the SDK uses this stream.
       const [width, height] = CAMERA_SIZES[size] ?? CAMERA_SIZES.medium;
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: 30 }, facingMode: 'user' },
-      });
+      // Ask for at least 25 fps first: many webcams offer the same size uncompressed at
+      // 10-20 fps and compressed (MJPG) at 30, and Chromium may otherwise pick the slow one.
+      // A camera that can't do 25 fps falls back to "as close to 30 as you can".
+      const video = { width: { ideal: width }, height: { ideal: height }, facingMode: 'user' };
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { min: 25, ideal: 30 } } });
+      } catch (err) {
+        if (err?.name !== 'OverconstrainedError') throw err;
+        stream = await navigator.mediaDevices.getUserMedia({ video: { ...video, frameRate: { ideal: 30 } } });
+      }
       handlers.onStream?.(stream);
       sdk = new SmartSpectraSDK({ apiKey, requestedMetrics: REQUESTED, enableTelemetry: !!telemetry });
       sdk.useMediaStream(stream);

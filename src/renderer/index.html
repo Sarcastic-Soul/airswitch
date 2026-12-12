@@ -97,7 +97,14 @@
       </div>
       <div class="board-body">
         <div id="grid" class="grid" role="grid"></div>
-        <div id="controls" class="controls" role="grid" aria-label="Controls"></div>
+        <div class="side">
+          <figure id="board-cam" class="cam-tile" hidden>
+            <video id="board-video" autoplay muted playsinline aria-label="Camera view"></video>
+            <span id="cam-badge" class="cam-badge" aria-hidden="true" hidden></span>
+            <canvas id="board-strip" class="cam-strip" aria-hidden="true"></canvas>
+          </figure>
+          <div id="controls" class="controls" role="grid" aria-label="Controls"></div>
+        </div>
       </div>
       <div id="banner" class="banner" role="status" aria-live="assertive" hidden></div>
       <footer class="foot">
@@ -153,6 +160,7 @@
         <label class="check"><input type="checkbox" id="set-hints" checked /><span>Speak setup hints</span></label>
         <label class="check"><input type="checkbox" id="set-sound" checked /><span>Tones on each choice</span></label>
         <label class="check"><input type="checkbox" id="set-night" /><span>Night colours (dark, low glare)</span></label>
+        <label class="check"><input type="checkbox" id="set-boardcam" checked /><span>Show the camera and breathing on the board</span></label>
         <div class="actions">
           <button id="set-flip" class="secondary" type="button">Flip trace direction</button>
           <button id="set-test-voice" class="secondary" type="button">Test the voice</button>

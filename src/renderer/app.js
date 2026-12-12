@@ -15,7 +15,7 @@ const DRILL_WINDOW_MS = 3000;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
-const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium' };
+const DEFAULTS = { stepMs: 1500, ratio: DEFAULT_RATIO, maxPeak: DEFAULT_MAX_PEAK, polarity: 1, readout: false, hints: true, sound: true, night: false, cameraSize: 'medium', boardCam: true };
 const settings = (() => {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
@@ -85,6 +85,7 @@ const signal = createSignal({
   onSelect(e) {
     state.selects.push(e.t);
     if (state.selects.length > 50) state.selects.shift();
+    if (state.screen === 'board') showTrigger(e.source);
     if (state.screen === 'board') boardSelect(e.t, e.source);
     else if (state.screen === 'practice') drillSelect(e.t);
     else if (state.screen === 'setup' && state.setup.phase === 'calib') {
@@ -120,6 +121,7 @@ const signal = createSignal({
   },
   onStream(stream) {
     $('preview').srcObject = stream;
+    $('board-video').srcObject = stream;
     watchCameraRate();
   },
   onError({ text, fatal }) {
@@ -176,6 +178,7 @@ async function stopAll(errorText) {
   await signal.stop();
   $('preview').srcObject?.getTracks?.().forEach((t) => t.stop());
   $('preview').srcObject = null;
+  $('board-video').srcObject = null;
   setCamera(false);
   setSwitchStatus('off', 'Switch off');
   state.paused = false;
@@ -350,8 +353,29 @@ function finishCalibration(skipped) {
 }
 
 // ---------- board ----------
+// Camera on the board: shows the breathing that drives the switch, and says what
+// triggered each selection (so a demo can't be mistaken for hidden key presses).
+function updateBoardCam() {
+  $('board-cam').hidden = !(signal.mode === 'camera' && settings.boardCam);
+}
+
+let triggerTimer = 0;
+function showTrigger(source) {
+  const badge = $('cam-badge');
+  badge.textContent = source === 'key' ? 'Space key' : 'Breath';
+  badge.classList.toggle('key', source === 'key');
+  badge.hidden = false;
+  $('board-cam').classList.toggle('fired', source !== 'key');
+  clearTimeout(triggerTimer);
+  triggerTimer = setTimeout(() => {
+    badge.hidden = true;
+    $('board-cam').classList.remove('fired');
+  }, 900);
+}
+
 function enterBoard() {
   show('board');
+  updateBoardCam();
   state.paused = false;
   state.pending = null;
   showBanner(null);
@@ -681,6 +705,7 @@ function openSettings() {
   $('set-sound').checked = settings.sound;
   $('set-night').checked = settings.night;
   $('set-camsize').value = settings.cameraSize;
+  $('set-boardcam').checked = settings.boardCam;
   $('settings').showModal();
 }
 
@@ -711,6 +736,11 @@ function bindSettings() {
       applyTheme();
     });
   }
+  $('set-boardcam').addEventListener('change', (e) => {
+    settings.boardCam = e.target.checked;
+    saveSettings();
+    updateBoardCam();
+  });
   $('set-camsize').addEventListener('change', (e) => {
     settings.cameraSize = e.target.value;
     saveSettings();
@@ -739,6 +769,7 @@ function frame() {
   if (signal.mode !== 'camera') return;
   const trace = signal.trace();
   drawStrip($('strip'), trace, { selects: state.selects });
+  if (state.screen === 'board' && !$('board-cam').hidden) drawStrip($('board-strip'), trace, { selects: state.selects, viewMs: 10_000 });
   const snap = signal.snapshot();
   if (state.signalView) {
     drawSignal($('signal-canvas'), trace, { selects: state.selects });

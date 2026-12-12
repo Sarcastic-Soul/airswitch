@@ -90,7 +90,7 @@ test('a suppressed gesture is reported, not selected', () => {
     return { suppress: s >= 29 && s < 35 ? 'talking' : null };
   });
   assert.deepEqual(
-    events.filter((e) => e.type !== 'ready').map((e) => e.type),
+    events.filter((e) => e.type === 'select' || e.type === 'suppressed').map((e) => e.type),
     ['suppressed', 'select'],
   );
 });
@@ -101,6 +101,20 @@ test('repeated or out-of-order timestamps are ignored', () => {
   assert.deepEqual(sw.push(1000, 50), []);
   assert.deepEqual(sw.push(900, 50), []);
   assert.equal(sw.snapshot().t, 1000);
+});
+
+test('gestureEnd reports how big each gesture was compared with normal', () => {
+  const events = run(synth({ seconds: 50, gestures: [30, 40] }));
+  const ends = events.filter((e) => e.type === 'gestureEnd');
+  assert.equal(ends.length, 2);
+  for (const e of ends) assert.ok(e.peakRatio > 4, `peakRatio ${e.peakRatio}`);
+});
+
+test('snapshot reports how much quiet breathing has been learned', () => {
+  const sw = createBreathSwitch();
+  run(synth({ seconds: 5 }), sw);
+  const learned = sw.snapshot().learnedMs;
+  assert.ok(learned > 3000 && learned < 5000, `learned ${learned}`);
 });
 
 test('reset clears state', () => {

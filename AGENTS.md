@@ -14,11 +14,17 @@ and the preload into `dist/`. Presage SmartSpectra SDK `@smartspectra/node-sdk` 
 
 - `src/core/`: pure logic, no SDK or DOM imports, fully unit-tested. `breath-switch.js` (the
   detector), `metrics.js` (decoded SDK metrics to plain arrays), `evaluate.js` (scoring),
-  `session-log.js` (JSONL format).
+  `session-log.js` (JSONL format), `scanner.js` (row-column scanning with a lead-time lookup),
+  `composer.js` + `words.js` (message editing, word suggestions), `drill.js`, `calibrate.js`.
 - `src/main/main.js`: window, camera permission (media only, only for `file://`), API key from
   `.env`, session-log files. `src/preload/preload.cjs`: sandboxed, must stay bundled; it can
   only `require('electron')` at runtime.
-- `src/renderer/`: test bench UI. The product UI must go through the design-guardrails pipeline.
+- `src/renderer/`: product UI. `app.js` (screens and flow), `signal.js` (SDK + detector + log),
+  `pages.js` (board contents), `speech.js`, `strip.js` (canvas drawings), `styles.css`
+  ("Station sign" look: Atkinson Hyperlegible, warm paper, one yellow highlight; a night theme
+  via `data-theme`). Fonts and icons are bundled by esbuild because the CSP is `'self'` only.
+- Headless UI checks: launch with Xvfb as above, drive with `xdotool` (cells are clickable,
+  which is easier than timing Space presses), capture with `xwd -root | ffmpeg`.
 - `scripts/`: SDK-on-video probe, analysis with HTML chart, cameras, device readiness.
 
 ## SDK facts that shape the code

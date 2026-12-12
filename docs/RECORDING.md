@@ -42,8 +42,9 @@ Open the `.html` chart it writes to see every breath, the threshold and every se
 
 ## Option B: live in the app, marking each breath with the M key
 
-1. `npm start`, tick "Save a metrics log", press "Turn on camera".
-2. Sit still about 40 s until the switch says "ready".
+1. `npm start`, open "Options for testing", tick "Save a metrics log", press "Turn on camera".
+2. Follow the setup screen (or press "Skip practice breaths"), then sit still about 40 s on the
+   board.
 3. Do deliberate breaths. Tap **M** at the moment you start each one (that is the ground truth).
 4. Then talk, move, sigh, as in the table above. Press **Esc** to stop.
 5. `npm run analyse -- recordings/live-<time>.jsonl` (marks replace the timeline automatically).

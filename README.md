@@ -1,14 +1,33 @@
 # AirSwitch
 
-**A breath switch that needs only a webcam.** A deliberate in-breath, seen by the
+**Talk with one breath, using only a webcam.** A quick, deep breath in, seen by the
 [Presage SmartSpectra SDK](https://presagetech.com/docs/smartspectra-sdk), works like a
-sip-and-puff switch: no straw, no extra hardware.
+sip-and-puff switch: no straw, no extra hardware. A highlight moves across a board of phrases
+and letters; a breath picks what is highlighted, and the message is spoken out loud.
 
-Work in progress for the DEV.to Presage SmartSpectra SDK Challenge (Round Two). Right now the
-repo holds the signal test bench and the tools to measure how well the switch works. The
-talking board built on top of it comes next.
+Made for people who can breathe on their own but can't rely on their hands or voice, and the
+people who set it up for them. Built for the DEV.to Presage SmartSpectra SDK Challenge (Round
+Two). It is an access tool and a prototype, not a medical device. It makes no health readings,
+and it has not yet been tried by the people it is meant for.
 
-It is an access tool and a prototype, not a medical device. It makes no health readings.
+## What it does
+
+- **Start screen:** says what the camera is used for before it turns on. Nothing starts until
+  you press **Turn on camera** (or **Use the Space key instead** to try the board without one).
+- **Setup:** spoken hints until face and chest are in view, about 10 s of normal breathing so
+  the switch learns your breathing, then three practice breaths that set the sensitivity.
+- **Board:** row-column scanning. A breath opens the highlighted row, a second breath picks the
+  cell. Quick replies (Yes, No, Wait, Thank you) are spoken at once; phrase pieces and letters
+  build a message, with word suggestions on the letter page. Controls: Speak, Delete, Clear,
+  Letters/Phrases, Pause, Stop camera. Clear and Stop ask for a second breath within 4 s.
+  Pause ignores single breaths; two within 3 s carry on.
+- **Practice drill:** 12 prompts at random times. Shows how many breaths were caught, how often
+  the switch fired on its own, and whether the second half went worse than the first.
+- **Settings:** scan speed, sensitivity, read-out of each highlighted item, spoken hints,
+  tones, night colours, trace direction. Kept on this computer.
+- **Signal view** (`D`): the live chest trace, the rise against the select line, and every
+  select, for a helper tuning it.
+- The Space key works as the switch everywhere. Cells can also be clicked or tapped.
 
 ## Requirements
 
@@ -46,9 +65,9 @@ Please don't run the app with `--no-sandbox`.
 
 | Command | What it does |
 |---|---|
-| `npm start` | Build and open the signal test bench. |
+| `npm start` | Build and open AirSwitch. |
 | `npm run start:debug` | Same, with DevTools open. |
-| `npm test` | Unit tests (breath switch, metrics parsing, scoring). |
+| `npm test` | Unit tests (breath switch, scanner, message and word suggestions, drill scoring, calibration, metrics parsing, log scoring). |
 | `npm run cameras` | List the cameras the SDK can see. |
 | `npm run readiness` | Ask the SDK whether this camera and computer can sustain a measurement. |
 | `npm run probe:video -- <clip.mp4>` | Run the SDK on a recorded video and save the breathing metrics to `recordings/`. |
@@ -58,24 +77,34 @@ The test plan is in [docs/RECORDING.md](docs/RECORDING.md).
 
 ## How the switch works
 
-The SDK's chest trace (`breathing.upperTrace`, about 29 samples a second) has no fixed scale,
-so the switch only compares you with yourself:
+The SDK's chest trace (`breathing.upperTrace`, about 13 to 29 samples a second) has no fixed
+scale, so the switch only compares you with yourself:
 
 1. For each sample it measures the **rise**: how far the trace climbed in the last 0.6 s.
 2. It learns your **normal rise** from quiet breathing (a high percentile of the last 30 s of
    quiet time). Deliberate breaths, the second before them, and talking are kept out.
-3. A **select** fires when the rise passes 3.5 times your normal rise (adjustable), then the
-   switch rests for 1.2 s.
+3. A **select** fires when the rise passes a set multiple of your normal rise, then the switch
+   rests for 1.2 s. The three practice breaths set that multiple at about half of your own
+   deliberate breath (between 2.5 and 6; 3.5 if you skip them).
 4. While the SDK says you are talking, or the picture is not usable, a would-be select is
    **blocked** instead.
+5. A select lands a little after the breath starts, so the board picks what was highlighted
+   a quarter of a second before the select, not what is highlighted when it arrives.
+
+## Speech
+
+The app uses the system's voices through Chromium (`speechSynthesis`). On Linux it turns on
+Chromium's speech-dispatcher support; if no voice shows up there, it falls back to running
+`spd-say` (from `speech-dispatcher`). Settings has a "Test the voice" button.
 
 ## Privacy and data handling
 
-- The camera stays off until you press "Turn on camera". "Stop" or Esc turns it off.
+- The camera stays off until you press "Turn on camera". "Stop camera" or Esc turns it off.
 - The SDK processes video on this computer. Frames are never saved or uploaded.
 - The SDK contacts Presage to check the API key.
 - SDK telemetry is **off** unless you tick the box on the start screen.
-- Nothing is saved unless you tick "Save a metrics log". Logs hold the breathing trace, talking
+- Messages are never stored. Settings are kept in the app's local storage.
+- No other file is saved unless you tick "Save a metrics log" (under "Options for testing"). Logs hold the breathing trace, talking
   flags and SDK status codes (no video), in `recordings/`, which is git-ignored. Delete the
   files to remove them.
 
@@ -83,6 +112,9 @@ so the switch only compares you with yourself:
 
 - [Presage SmartSpectra SDK](https://github.com/Presage-Security/SmartSpectra) (its own license)
 - [Electron](https://www.electronjs.org/), [esbuild](https://esbuild.github.io/)
+- [Atkinson Hyperlegible Next and Mono](https://www.brailleinstitute.org/freefont/) by the
+  Braille Institute (SIL Open Font License), via Fontsource
+- [Phosphor Icons](https://phosphoricons.com/) (MIT)
 
 ## License
 

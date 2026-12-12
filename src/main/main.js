@@ -1,5 +1,6 @@
 // Electron main process: window, camera permission, API key, session-log files.
 import { app, BrowserWindow, ipcMain, session } from 'electron';
+import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -15,6 +16,9 @@ const DIST = join(APP_DIR, 'dist');
 const RECORDINGS = join(APP_DIR, 'recordings');
 const DEBUG = process.argv.includes('--debug');
 
+// Let Chromium's speechSynthesis use speech-dispatcher voices on Linux.
+if (process.platform === 'linux') app.commandLine.appendSwitch('enable-speech-dispatcher');
+
 /** @type {Map<number, import('node:fs').WriteStream>} open session logs */
 const logs = new Map();
 let nextLogId = 1;
@@ -23,6 +27,20 @@ function registerIpc() {
   ipcMain.handle('config:get', async () => {
     const apiKey = apiKeyFrom(await loadEnv(APP_DIR));
     return { apiKey, hasKey: !!apiKey, recordingsDir: RECORDINGS };
+  });
+
+  // Fallback speech when the page has no voices (Linux without Chromium voices).
+  // Arguments go straight to the program (no shell); leading dashes are stripped so
+  // text can never be read as an option.
+  ipcMain.handle('speak', async (_event, text) => {
+    if (process.platform !== 'linux' || typeof text !== 'string') return false;
+    const clean = text.replace(/[\r\n]+/g, ' ').replace(/^[\s-]+/, '').slice(0, 400);
+    if (!clean) return false;
+    return new Promise((done) => {
+      execFile('spd-say', ['-C'], () => {
+        execFile('spd-say', [clean], (err) => done(!err));
+      });
+    });
   });
 
   // Session logs hold metrics only (never video). Opened only when the user ticks the box.
@@ -46,8 +64,8 @@ function registerIpc() {
 
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    width: 1440,
+    height: 900,
     minWidth: 900,
     minHeight: 640,
     backgroundColor: '#f6f4ef',

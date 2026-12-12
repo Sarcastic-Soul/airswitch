@@ -28,9 +28,12 @@ import { percentile } from './stats.js';
  */
 
 /**
+ * `gestureEnd` fires when the switch re-arms after a select or blocked gesture, with the
+ * biggest rise seen during it as a multiple of the normal rise (used for calibration).
  * @typedef {{ type: 'ready', t: number }
  *   | { type: 'select', t: number, strength: number }
- *   | { type: 'suppressed', t: number, strength: number, reason: string }} SwitchEvent
+ *   | { type: 'suppressed', t: number, strength: number, reason: string }
+ *   | { type: 'gestureEnd', t: number, peakRatio: number }} SwitchEvent
  */
 
 /**
@@ -41,6 +44,7 @@ import { percentile } from './stats.js';
  * @property {number} threshold  rise needed for a select (NaN while warming)
  * @property {number} strength   rise / threshold (0 while warming)
  * @property {'warming' | 'armed' | 'refractory'} state
+ * @property {number} learnedMs  quiet breathing learned so far (armed once it reaches minBaselineMs)
  */
 
 const DEFAULTS = Object.freeze({
@@ -78,8 +82,9 @@ export function createBreathSwitch(options = {}) {
   /** @type {'warming' | 'armed' | 'refractory'} */
   let state = 'warming';
   let refractoryUntil = -Infinity;
+  let peakRise = 0;
   /** @type {SwitchSnapshot} */
-  let snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state };
+  let snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state, learnedMs: 0 };
 
   function refreshScale(t) {
     if (t - scaleAt < opts.scaleRefreshMs) return;
@@ -126,8 +131,12 @@ export function createBreathSwitch(options = {}) {
       events.push({ type: 'ready', t });
     }
 
-    if (state === 'refractory' && t >= refractoryUntil && strength < opts.rearmFraction) {
-      state = 'armed';
+    if (state === 'refractory') {
+      peakRise = Math.max(peakRise, rise);
+      if (t >= refractoryUntil && strength < opts.rearmFraction) {
+        state = 'armed';
+        events.push({ type: 'gestureEnd', t, peakRatio: usable ? peakRise / scale : Number.NaN });
+      }
     }
 
     if (state === 'armed' && strength >= 1) {
@@ -137,6 +146,7 @@ export function createBreathSwitch(options = {}) {
           : { type: 'select', t, strength },
       );
       state = 'refractory';
+      peakRise = rise;
       refractoryUntil = t + opts.refractoryMs;
       cooldownUntil = refractoryUntil + opts.cooldownMs;
       pending = [];
@@ -161,7 +171,7 @@ export function createBreathSwitch(options = {}) {
       }
     }
 
-    snap = { t, rise, scale, threshold, strength, state };
+    snap = { t, rise, scale, threshold, strength, state, learnedMs: quietMs };
     return events;
   }
 
@@ -176,7 +186,8 @@ export function createBreathSwitch(options = {}) {
     scaleAt = -Infinity;
     state = 'warming';
     refractoryUntil = -Infinity;
-    snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state };
+    peakRise = 0;
+    snap = { t: null, rise: 0, scale: Number.NaN, threshold: Number.NaN, strength: 0, state, learnedMs: 0 };
   }
 
   return {

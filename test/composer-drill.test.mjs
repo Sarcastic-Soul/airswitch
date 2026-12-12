@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  appendWords,
+  appendChar,
+  currentPrefix,
+  completeWord,
+  deleteChar,
+  deleteWord,
+  predict,
+  forSpeech,
+} from '../src/core/composer.js';
+import { WORDS } from '../src/core/words.js';
+import { makePromptTimes, scoreDrill } from '../src/core/drill.js';
+import { ratioFromPeaks, DEFAULT_RATIO } from '../src/core/calibrate.js';
+
+test('phrases and letters build a message', () => {
+  let t = appendWords('', 'I would like');
+  t = appendWords(t, 'some tea');
+  assert.equal(t, 'I would like some tea ');
+  t = appendChar(t, 'P');
+  t = appendChar(t, 'l');
+  assert.equal(currentPrefix(t), 'pl');
+  t = completeWord(t, 'please');
+  assert.equal(t, 'I would like some tea please ');
+  t = appendChar(t, '?');
+  assert.equal(t, 'I would like some tea please? ');
+  assert.equal(appendChar('', ' '), '');
+  assert.equal(appendChar('hi ', ' '), 'hi ');
+});
+
+test('delete removes a letter or a word', () => {
+  assert.equal(deleteChar('water '), 'wate');
+  assert.equal(deleteWord('some tea '), 'some ');
+  assert.equal(deleteWord('tea'), '');
+  assert.equal(deleteWord(''), '');
+});
+
+test('prediction completes the current word, most common first', () => {
+  assert.deepEqual(predict('some wa', 3), ['was', 'want', 'water']);
+  assert.deepEqual(predict('', 2), ['i', 'please']);
+  assert.ok(predict('I need ', 4).length === 4);
+  assert.deepEqual(predict('zzq', 4), []);
+  assert.equal(new Set(WORDS).size, WORDS.length);
+});
+
+test('forSpeech tidies capitals', () => {
+  assert.equal(forSpeech('i think i would like tea '), 'I think I would like tea');
+  assert.equal(forSpeech('  '), '');
+});
+
+test('drill prompts are spaced inside the gap range', () => {
+  const times = makePromptTimes(0, { count: 5, firstDelayMs: 1000, minGapMs: 5000, maxGapMs: 8000, random: () => 0.5 });
+  assert.deepEqual(times, [1000, 7500, 14000, 20500, 27000]);
+});
+
+test('drill scoring counts hits, misses, false presses and halves', () => {
+  const prompts = [1000, 8000, 15000, 22000];
+  const selects = [1600, 5000, 9200, 23000, 23500];
+  const r = scoreDrill(prompts, selects, { windowMs: 3000, end: 25000 });
+  assert.equal(r.hits, 3);
+  assert.equal(r.misses, 1);
+  assert.equal(r.falsePresses, 2);
+  assert.equal(r.medianReactionMs, 1000);
+  assert.equal(r.firstHalfHitRate, 1);
+  assert.equal(r.secondHalfHitRate, 0.5);
+  assert.ok(Math.abs(r.falsePerMin - 2 / (24000 / 60000)) < 1e-9);
+});
+
+test('calibration sets the threshold at about half a deliberate breath', () => {
+  assert.deepEqual(ratioFromPeaks([8, 9, 10]), { ratio: 5, typical: 9, ok: true });
+  assert.equal(ratioFromPeaks([30, 40]).ratio, 6);
+  const weak = ratioFromPeaks([3, 3.5, 4]);
+  assert.equal(weak.ratio, 2.5);
+  assert.equal(weak.ok, false);
+  assert.deepEqual(ratioFromPeaks([]), { ratio: DEFAULT_RATIO, typical: null, ok: false });
+});

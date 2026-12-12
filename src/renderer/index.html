@@ -1,92 +1,160 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' blob: data:"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' blob: data:"
     />
-    <title>AirSwitch · signal test bench</title>
+    <title>AirSwitch</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header class="bar">
-      <h1>AirSwitch <span class="muted">signal test bench</span></h1>
-      <span id="camera-pill" class="pill off" role="status" aria-live="polite">Camera off</span>
+      <span class="brand">AIRSWITCH</span>
+      <span id="sw-status" class="sw-status" data-state="off"><span class="dot" aria-hidden="true"></span><span id="sw-text">Switch off</span></span>
+      <canvas id="strip" class="strip" aria-hidden="true"></canvas>
+      <span id="camera-pill" class="pill" role="status" aria-live="polite"><i class="ph ph-video-camera-slash" aria-hidden="true"></i> Camera off</span>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Settings"><i class="ph ph-gear-six" aria-hidden="true"></i></button>
     </header>
 
-    <main>
-      <!-- Consent: nothing starts until the button is pressed. -->
-      <section id="consent" class="panel" aria-labelledby="consent-title">
-        <h2 id="consent-title">Before the camera turns on</h2>
+    <!-- Start: consent first. Nothing turns on until a button is pressed. -->
+    <section id="screen-start" class="screen start" aria-labelledby="start-title">
+      <div class="start-copy">
+        <h1 id="start-title">Talk with one breath.</h1>
+        <p class="lede">
+          AirSwitch watches your chest through an ordinary webcam. A highlight moves across a board of phrases
+          and letters; a quick, deep breath in picks what is highlighted, and the message is spoken out loud.
+          No straw, no button, no extra hardware.
+        </p>
+        <p class="who">
+          Made for people who can breathe on their own but can't rely on their hands or voice, and the people who
+          set it up for them. A prototype, not a medical device.
+        </p>
+      </div>
+
+      <div class="start-panel">
+        <h2>Before the camera turns on</h2>
         <ul class="facts">
-          <li>The camera stays off until you press <strong>Turn on camera</strong>. <strong>Stop</strong> or <kbd>Esc</kbd> turns it off.</li>
-          <li>The Presage SmartSpectra SDK reads your breathing from the video on this computer. Video frames are never saved or uploaded.</li>
-          <li>The SDK contacts Presage to check the API key.</li>
-          <li>This is a test tool for a breath switch. It is not a medical device and makes no health readings.</li>
+          <li><i class="ph ph-video-camera" aria-hidden="true"></i><span>The camera stays off until you press <b>Turn on camera</b>. <b>Stop camera</b> (on the board) or <kbd>Esc</kbd> turns it off.</span></li>
+          <li><i class="ph ph-desktop" aria-hidden="true"></i><span>The Presage SmartSpectra SDK reads breathing from the video on this computer. Video is never saved or uploaded.</span></li>
+          <li><i class="ph ph-key" aria-hidden="true"></i><span>The SDK contacts Presage only to check the API key.</span></li>
+          <li><i class="ph ph-floppy-disk" aria-hidden="true"></i><span>Nothing you say or breathe is stored. Settings are kept on this computer.</span></li>
         </ul>
-
-        <fieldset>
-          <legend>Options</legend>
-          <label class="check">
-            <input type="checkbox" id="opt-log" />
-            <span>Save a metrics log for testing (breathing trace and talking only, no video) to <code id="rec-dir">app/recordings</code></span>
-          </label>
-          <label class="check">
-            <input type="checkbox" id="opt-telemetry" />
-            <span>Send the SDK's usage reports to Presage (off by default; never video or readings, but can include device details)</span>
-          </label>
-        </fieldset>
-
-        <p id="key-status" class="note" hidden></p>
+        <details class="more">
+          <summary>Options for testing</summary>
+          <label class="check"><input type="checkbox" id="opt-log" /><span>Save a metrics log (breathing trace and talking, no video) to <code>app/recordings</code></span></label>
+          <label class="check"><input type="checkbox" id="opt-telemetry" /><span>Send the SDK's usage reports to Presage (never video or readings, but can include device details)</span></label>
+        </details>
+        <p id="key-status" class="note warn" hidden></p>
         <div class="actions">
-          <button id="btn-start" class="primary" type="button">Turn on camera</button>
+          <button id="btn-camera" class="primary" type="button"><i class="ph ph-video-camera" aria-hidden="true"></i> Turn on camera</button>
+          <button id="btn-keyboard" class="secondary" type="button"><i class="ph ph-keyboard" aria-hidden="true"></i> Use the Space key instead</button>
         </div>
+        <p class="note">The Space key works as the switch everywhere, so the board can be tried without a camera.</p>
         <p id="start-error" class="error" role="alert" hidden></p>
-      </section>
+      </div>
+    </section>
 
-      <!-- Live session. -->
-      <section id="session" class="session" hidden aria-label="Live session">
-        <div class="col-left">
-          <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
-          <p id="validation" class="validation" aria-live="polite">Starting camera…</p>
-          <p id="talking" class="talking" hidden>Talking: switch paused</p>
-          <dl class="stats">
-            <div><dt>Switch</dt><dd id="st-state">warming up</dd></div>
-            <div><dt>Selects</dt><dd id="st-selects">0</dd></div>
-            <div><dt>Blocked</dt><dd id="st-blocked">0</dd></div>
-            <div><dt>Marks (M)</dt><dd id="st-marks">0</dd></div>
-            <div><dt>Trace rate</dt><dd id="st-rate">-</dd></div>
-            <div><dt>Breathing</dt><dd id="st-bpm">-</dd></div>
-          </dl>
+    <!-- Setup: framing, learning normal breathing, three practice breaths. -->
+    <section id="screen-setup" class="screen setup" hidden aria-labelledby="setup-title">
+      <div class="setup-cam">
+        <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
+        <p id="frame-hint" class="frame-hint" aria-live="polite">Starting the camera…</p>
+      </div>
+      <div class="setup-steps">
+        <h1 id="setup-title">Getting ready</h1>
+        <ol class="steps">
+          <li id="step-frame" data-state="active">
+            <span class="num">1</span>
+            <div><b>Face and chest in view</b><span class="detail" id="step-frame-detail">Sit back so the camera sees your face and chest. Even light from the front.</span></div>
+          </li>
+          <li id="step-learn" data-state="todo">
+            <span class="num">2</span>
+            <div><b>Breathe normally</b><span class="detail" id="step-learn-detail">AirSwitch learns what your normal breathing looks like.</span>
+              <span class="progress" aria-hidden="true"><span id="learn-bar"></span></span></div>
+          </li>
+          <li id="step-calib" data-state="todo">
+            <span class="num">3</span>
+            <div><b>Three practice breaths</b><span class="detail" id="step-calib-detail">When asked, take a quick, deep breath in, then breathe out normally.</span>
+              <span class="ticks" aria-hidden="true"><i></i><i></i><i></i></span></div>
+          </li>
+        </ol>
+        <p id="setup-result" class="result" aria-live="polite"></p>
+        <div class="actions">
+          <button id="btn-skip-calib" class="secondary" type="button">Skip practice breaths</button>
+          <button id="btn-setup-back" class="secondary" type="button">Stop camera</button>
         </div>
+      </div>
+    </section>
 
-        <div class="col-right">
-          <div id="select-flash" class="flash" aria-live="assertive"></div>
-          <h2 class="small">Chest trace, last 20 s</h2>
-          <canvas id="trace" width="900" height="220" aria-label="Chest breathing trace"></canvas>
-          <h2 class="small">Rise against the select threshold</h2>
-          <canvas id="strength" width="900" height="120" aria-label="Rise against threshold"></canvas>
+    <!-- Board. -->
+    <section id="screen-board" class="screen board" hidden aria-label="Talking board">
+      <div class="msg">
+        <span class="label">Message</span>
+        <p id="message" class="message" aria-live="polite"></p>
+      </div>
+      <div class="board-body">
+        <div id="grid" class="grid" role="grid"></div>
+        <div id="controls" class="controls" role="grid" aria-label="Controls"></div>
+      </div>
+      <div id="banner" class="banner" role="status" aria-live="assertive" hidden></div>
+      <footer class="foot">
+        <span id="foot-mode">Breath switch</span>
+        <span id="foot-speed">Scan 1.5 s</span>
+        <span id="foot-count">0 choices</span>
+        <span><kbd>Space</kbd> also selects</span>
+        <button id="btn-practice" class="link" type="button">Practice drill</button>
+        <button id="btn-signal" class="link" type="button">Signal view <kbd>D</kbd></button>
+      </footer>
+    </section>
 
-          <div class="controls">
-            <label>Sensitivity: needs a rise
-              <input type="range" id="ratio" min="2" max="6" step="0.25" value="3.5" />
-              <output id="ratio-out">3.5</output>× a normal breath
-            </label>
-            <button id="btn-polarity" type="button">Flip trace direction</button>
-            <button id="btn-stop" class="danger" type="button">Stop camera</button>
-          </div>
-          <p class="note">
-            Keys: <kbd>M</kbd> mark "I just did a deliberate breath" (used to score the test) ·
-            <kbd>Space</kbd> test the select feedback by hand · <kbd>Esc</kbd> stop.
-          </p>
-          <p id="log-status" class="note" hidden></p>
-          <p id="session-error" class="error" role="alert" hidden></p>
-          <h2 class="small">Events</h2>
-          <ol id="events" class="events" reversed></ol>
+    <!-- Practice drill. -->
+    <section id="screen-practice" class="screen practice" hidden aria-labelledby="practice-title">
+      <div class="practice-main">
+        <h1 id="practice-title">Practice drill</h1>
+        <p class="lede">When the circle fills and you hear the tone, take one quick, deep breath in (or press Space). Twelve prompts, about a minute and a half. It measures how reliably the switch catches you, and how often it fires on its own.</p>
+        <div id="cue" class="cue" data-state="idle" aria-live="assertive"><span id="cue-text">Ready</span></div>
+        <p id="drill-progress" class="note"></p>
+        <div class="actions">
+          <button id="btn-drill-start" class="primary" type="button">Start drill</button>
+          <button id="btn-drill-back" class="secondary" type="button">Back to the board</button>
         </div>
-      </section>
-    </main>
+      </div>
+      <dl id="drill-results" class="results" hidden></dl>
+    </section>
+
+    <!-- Signal view (for the helper or for testing). -->
+    <aside id="signal-view" class="signal-view" hidden aria-label="Signal view">
+      <div class="sv-head">
+        <b>Signal view</b>
+        <span class="note">Top: chest trace. Bottom: how fast it is rising (grey) against the select line (red dashes). Orange lines: selects.</span>
+        <button id="btn-signal-close" class="icon-btn" type="button" aria-label="Close signal view"><i class="ph ph-x" aria-hidden="true"></i></button>
+      </div>
+      <canvas id="signal-canvas"></canvas>
+      <p id="sv-stats" class="note"></p>
+    </aside>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <form method="dialog">
+        <h2 id="settings-title">Settings</h2>
+        <label class="field">Scan speed: <output id="out-step">1.5</output> s per step
+          <input type="range" id="set-step" min="0.8" max="3" step="0.1" value="1.5" /></label>
+        <label class="field">Sensitivity: a breath must rise <output id="out-ratio">3.5</output>× faster than normal
+          <input type="range" id="set-ratio" min="2" max="6" step="0.25" value="3.5" /></label>
+        <label class="check"><input type="checkbox" id="set-readout" /><span>Read out each highlighted item</span></label>
+        <label class="check"><input type="checkbox" id="set-hints" checked /><span>Speak setup hints</span></label>
+        <label class="check"><input type="checkbox" id="set-sound" checked /><span>Tones on each choice</span></label>
+        <label class="check"><input type="checkbox" id="set-night" /><span>Night colours (dark, low glare)</span></label>
+        <div class="actions">
+          <button id="set-flip" class="secondary" type="button">Flip trace direction</button>
+          <button id="set-test-voice" class="secondary" type="button">Test the voice</button>
+          <button class="primary" value="close">Done</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="announce" class="sr-only" aria-live="polite"></div>
     <script src="renderer.js"></script>
   </body>
 </html>

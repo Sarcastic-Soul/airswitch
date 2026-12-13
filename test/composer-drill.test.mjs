@@ -68,13 +68,15 @@ test('drill scoring counts hits, misses, false presses and halves', () => {
 });
 
 test('calibration sets the threshold at about half a deliberate breath', () => {
-  assert.deepEqual(ratioFromPeaks([8, 9, 10]), { ratio: 5, maxPeak: 20, typical: 9, ok: true });
-  assert.equal(ratioFromPeaks([4.6, 5.2, 6]).maxPeak, 11);
+  assert.deepEqual(ratioFromPeaks([8, 9, 10]), { ratio: 5, maxPeak: 30, typical: 9, ok: true });
+  assert.equal(ratioFromPeaks([4.6, 5.2, 6]).maxPeak, 18);
   assert.equal(ratioFromPeaks([30, 40]).ratio, 6);
   const weak = ratioFromPeaks([3, 3.5, 4]);
   assert.equal(weak.ratio, 2.5);
   assert.equal(weak.ok, false);
-  assert.deepEqual(ratioFromPeaks([]), { ratio: DEFAULT_RATIO, maxPeak: 12, typical: null, ok: false });
+  // Weak setup breaths must not leave a low "too big" limit that blocks stronger breaths later.
+  assert.equal(weak.maxPeak, 16);
+  assert.deepEqual(ratioFromPeaks([]), { ratio: DEFAULT_RATIO, maxPeak: 18, typical: null, ok: false });
 });
 
 test('undo history takes back changes in order, with a limit', async () => {

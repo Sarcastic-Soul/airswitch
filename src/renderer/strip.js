@@ -22,9 +22,9 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
  * how close the current breath is to a select (the line marks the threshold).
  * @param {HTMLCanvasElement} canvas
  * @param {ReturnType<import('./signal.js').createSignal>['trace'] extends () => infer T ? T : never} trace
- * @param {{ viewMs?: number, selects?: number[] }} [opts]
+ * @param {{ viewMs?: number, selects?: number[], blocked?: number[] }} [opts]  blocked: breaths held back, drawn dashed
  */
-export function drawStrip(canvas, trace, { viewMs = 12_000, selects = [] } = {}) {
+export function drawStrip(canvas, trace, { viewMs = 12_000, selects = [], blocked = [] } = {}) {
   const c = prep(canvas);
   if (!c) return;
   const { ctx, w, h } = c;
@@ -61,6 +61,17 @@ export function drawStrip(canvas, trace, { viewMs = 12_000, selects = [] } = {})
       ctx.lineTo(x(s), h);
       ctx.stroke();
     }
+    ctx.strokeStyle = css('--danger');
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    for (const s of blocked) {
+      if (s < end - viewMs) continue;
+      ctx.beginPath();
+      ctx.moveTo(x(s), 0);
+      ctx.lineTo(x(s), h);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
     ctx.strokeStyle = ink;
     ctx.lineWidth = 2;
     ctx.beginPath();

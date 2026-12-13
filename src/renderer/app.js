@@ -6,7 +6,7 @@ import { rowsFor, speaksAtOnce } from './pages.js';
 import { createScanner } from '../core/scanner.js';
 import { appendWords, appendChar, completeWord, deleteChar, deleteWord, predict, forSpeech, createUndo } from '../core/composer.js';
 import { makePromptTimes, scoreDrill } from '../core/drill.js';
-import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO, DEFAULT_MAX_PEAK } from '../core/calibrate.js';
+import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO, DEFAULT_MAX_PEAK, MIN_MAX_PEAK } from '../core/calibrate.js';
 
 const $ = (id) => document.getElementById(id);
 const DRILL_WINDOW_MS = 3000;
@@ -47,7 +47,8 @@ function cleanSettings(saved) {
   };
   num('stepMs', 800, 6000);
   num('ratio', 2, 6);
-  num('maxPeak', 4, 40);
+  // Older versions could save a low limit (9) that blocked real breaths; those reset to the default.
+  num('maxPeak', MIN_MAX_PEAK, 40);
   num('confirmMs', 2000, 10_000);
   num('resumeMs', 2000, 10_000);
   if (saved.polarity === 1 || saved.polarity === -1) out.polarity = saved.polarity;
@@ -94,6 +95,9 @@ const state = {
   // What made each choice on the board, shown on the camera tile.
   counts: { breath: 0, key: 0, click: 0 },
   selects: /** @type {number[]} */ ([]),
+  // Breaths that crossed the line but were held back (too big, talking, unclear picture).
+  blocked: /** @type {number[]} */ ([]),
+  blockedNote: /** @type {null | { text: string, until: number }} */ (null),
   switchState: 'off',
   setup: { phase: 'frame', peaks: /** @type {number[]} */ ([]), lastHint: '', lastSpokenAt: 0, hintTimer: 0, awaitingPeak: false },
   drill: /** @type {any} */ (null),
@@ -168,12 +172,13 @@ const signal = createSignal({
       if (state.screen === 'setup' && state.setup.phase === 'learn') startCalibration();
       else if (!state.paused) setSwitchStatus('ready', readyText());
     } else if (ev.type === 'suppressed') {
+      noteBlocked(ev);
       if (state.switchState !== 'paused') {
         const why = { talking: 'Talking · switch held', 'too-big': 'Big movement · ignored' }[ev.reason] ?? 'Picture unclear · switch held';
         setSwitchStatus('blocked', why);
         setTimeout(() => {
           if (state.switchState === 'blocked' && !signal.talking) setSwitchStatus('ready', readyText());
-        }, 1500);
+        }, 3000);
       }
     } else if (ev.type === 'gestureEnd' && state.screen === 'setup' && state.setup.phase === 'calib' && state.setup.awaitingPeak) {
       // Only breaths that selected count; ones blocked for talking or framing don't.
@@ -510,6 +515,21 @@ function showSaid(text) {
 }
 
 /** Show or clear the warning that the camera can't see well enough to use the switch. */
+const BLOCKED_TEXT = {
+  'too-big': 'That breath was ignored: it was so big it looked like a movement. A short, quick breath in works best.',
+  talking: 'That breath was ignored because of talking. Stay quiet for 2 seconds, then breathe.',
+  framing: 'That breath was ignored: the camera could not see the face and chest clearly.',
+};
+
+/** A breath crossed the line but was held back: mark it on the graph and say why for a few seconds. */
+function noteBlocked(ev) {
+  state.blocked.push(ev.t);
+  if (state.blocked.length > 20) state.blocked.shift();
+  if (state.screen === 'board') {
+    state.blockedNote = { text: BLOCKED_TEXT[ev.reason] ?? BLOCKED_TEXT.framing, until: Date.now() + 5000 };
+  }
+}
+
 function setBoardWarn(text) {
   const el = $('board-warn');
   if ((el.hidden ? null : el.textContent) === text) return;
@@ -1098,8 +1118,8 @@ function frame() {
   requestAnimationFrame(frame);
   if (signal.mode !== 'camera') return;
   const trace = signal.trace();
-  drawStrip($('strip'), trace, { selects: state.selects });
-  if (state.screen === 'board' && !$('board-cam').hidden) drawStrip($('board-strip'), trace, { selects: state.selects, viewMs: 10_000 });
+  drawStrip($('strip'), trace, { selects: state.selects, blocked: state.blocked });
+  if (state.screen === 'board' && !$('board-cam').hidden) drawStrip($('board-strip'), trace, { selects: state.selects, blocked: state.blocked, viewMs: 10_000 });
   const snap = signal.snapshot();
   if (state.signalView) {
     drawSignal($('signal-canvas'), trace, { selects: state.selects });
@@ -1122,6 +1142,7 @@ function watchBoardSignal() {
   let warn = null;
   if (lost) warn = 'No signal from the camera. Helper: check the camera and light.';
   else if (!picture.ok) warn = `Switch held: ${picture.hint || 'face and chest not in view'}`;
+  else if (state.blockedNote && Date.now() < state.blockedNote.until) warn = state.blockedNote.text;
   setBoardWarn(warn);
   const steady = !!signal.breathingRate()?.stable;
   const text = lost ? 'Signal: none' : steady ? 'Signal: steady' : 'Signal: settling';

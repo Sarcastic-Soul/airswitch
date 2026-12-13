@@ -115,6 +115,7 @@ export function createSignal(handlers) {
           const peak = ev.peakRatio / ratio;
           handlers.onSelect({ t: ev.t, source: 'breath', strength: ev.strength, peak });
         } else {
+          if (ev.type === 'suppressed') log({ k: 'sup', at: ev.t, reason: ev.reason, strength: ev.strength, peakRatio: ev.peakRatio });
           handlers.onSwitch?.(ev);
         }
       }

@@ -33,7 +33,8 @@ within reach.
   it took ("Said: “I want some water, please.” · took 2 breaths").
 - **Controls:** Speak, Undo, Clear, Letters/Phrases, Pause, Stop camera. Undo takes back the last
   change to the message (a phrase, a letter, even Clear). Clear and Stop ask for a second
-  breath (4 s by default); Pause ignores single breaths, and two within 3 s carry on. Both
+  breath (6 s by default): the board stops moving and marks the key until you confirm or the
+  time runs out. Pause ignores single breaths, and two within 5 s carry on. Both
   times can be lengthened in Settings, and a click or tap also carries on after Pause.
 - **Mistakes cost less:** a breath that only just reaches the line and opens a row (often a
   sigh) closes the row after one loop instead of two. After each choice the first row stays
@@ -49,7 +50,7 @@ within reach.
 - **Practice drill:** 12 prompts at random times. Shows how many breaths were caught, how often
   the switch fired on its own, and whether the second half went worse than the first. One breath
   goes back to the board afterwards.
-- **Settings:** scan speed (0.8 to 6 s), sensitivity, confirm and carry-on times, the person's
+- **Settings:** scan speed (1.2 to 6 s), sensitivity, confirm and carry-on times, the person's
   own phrases, resting after 5 quiet minutes, read-out of each highlighted item (it never talks
   over the person's message), spoken hints, tones, night colours, camera on the board, trace
   direction, and **Breath only**, which turns off the Space key and clicking on the board (for

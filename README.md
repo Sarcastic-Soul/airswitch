@@ -130,6 +130,8 @@ The test plan is in [docs/RECORDING.md](docs/RECORDING.md). A 2-minute demo scri
 
 ## How the switch works
 
+![A real SmartSpectra chest trace: quiet breathing stays under the select line, and each quick breath in crosses it and is picked](docs/screenshots/switch-chart.png)
+
 The SDK's chest trace (`breathing.upperTrace`, about 13 to 29 samples a second) has no fixed
 scale, so the switch only compares you with yourself:
 
@@ -191,6 +193,8 @@ Chromium's speech-dispatcher support; if no voice shows up there, it falls back 
 `spd-say` (from `speech-dispatcher`). Settings has a "Test the voice" button.
 
 ## Privacy and data handling
+
+![What runs where: webcam, SmartSpectra SDK, breath switch, talking board and system voice all run on the laptop; Presage only gets a key check and usage credits](docs/screenshots/architecture.png)
 
 - The camera stays off until you press "Turn on camera". "Stop camera" or Esc turns it off.
   Turn it on only with the agreement of the person on camera, and stop it whenever they ask.

@@ -5,6 +5,8 @@
 sip-and-puff switch: no straw, no extra hardware. A highlight moves across a board of phrases
 and letters; a breath picks what is highlighted, and the message is spoken out loud.
 
+**Demo video:** <https://www.youtube.com/watch?v=7rF45LLNNWA> · **DEV post:** <https://dev.to/anishisbusy/airswitch-talk-with-one-breath-using-only-a-webcam-f3p>
+
 ![The AirSwitch board after two requests made by breathing: "I want some water, please." was spoken, "I am too cold" is being built, and the camera tile counts Breath 17, Space key 0, Click 0](docs/screenshots/board-said.jpg)
 
 Made for people who can breathe on their own but can't rely on their hands or voice, and the

@@ -98,9 +98,10 @@ export function createScanner(options = {}) {
       nextAt = Infinity;
     },
 
-    resume(now) {
+    /** @param {number} now @param {boolean} [afterPick] keep the row up longer, as for start */
+    resume(now, afterPick = false) {
       paused = false;
-      goRows(hl.row, now);
+      goRows(hl.row, now, afterPick ? opts.afterPickMs : 0);
     },
 
     get paused() {

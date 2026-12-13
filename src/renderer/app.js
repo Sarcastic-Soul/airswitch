@@ -10,9 +10,15 @@ import { ratioFromPeaks, CALIBRATION_RATIO, DEFAULT_RATIO, DEFAULT_MAX_PEAK, MIN
 
 const $ = (id) => document.getElementById(id);
 const DRILL_WINDOW_MS = 3000;
+// Breath selects arrive up to about a second after the breath; the drill waits this long
+// after its last window before scoring, and ignores selects for this long after.
+const DRILL_LATE_MS = 1500;
 // A breath that only just reached the select line (peak under this many times the
 // line) is "weak": if it opens a row, the row closes after one loop instead of two.
 const WEAK_PEAK = 1.3;
+// A breath is detected up to about a second after it starts, so one taken just before a
+// confirm window ends still counts. Not shown in the countdown.
+const CONFIRM_GRACE_MS = 1000;
 
 // ---------- settings (kept on this computer) ----------
 const SETTINGS_KEY = 'airswitch.settings.v1';
@@ -28,8 +34,10 @@ const DEFAULTS = {
   cameraSize: 'medium',
   boardCam: true,
   breathOnly: false,
-  confirmMs: 4000,
-  resumeMs: 3000,
+  confirmMs: 6000,
+  resumeMs: 5000,
+  // Settings format: 2 moved the confirm and resume windows from 4 s and 3 s to 6 s and 5 s.
+  v: 2,
   autoRest: true,
   myPhrases: '',
 };
@@ -45,12 +53,17 @@ function cleanSettings(saved) {
     const v = saved[key];
     if (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi) out[key] = v;
   };
-  num('stepMs', 800, 6000);
+  num('stepMs', 1200, 6000);
   num('ratio', 2, 6);
   // Older versions could save a low limit (9) that blocked real breaths; those reset to the default.
   num('maxPeak', MIN_MAX_PEAK, 40);
   num('confirmMs', 2000, 10_000);
   num('resumeMs', 2000, 10_000);
+  // 4 s and 3 s were too short to breathe out and in again; move people still on those old defaults.
+  if (saved.v !== 2) {
+    if (out.confirmMs === 4000) out.confirmMs = DEFAULTS.confirmMs;
+    if (out.resumeMs === 3000) out.resumeMs = DEFAULTS.resumeMs;
+  }
   if (saved.polarity === 1 || saved.polarity === -1) out.polarity = saved.polarity;
   for (const key of ['readout', 'hints', 'sound', 'night', 'boardCam', 'breathOnly', 'autoRest']) {
     if (typeof saved[key] === 'boolean') out[key] = saved[key];
@@ -83,7 +96,10 @@ const state = {
   rows: [],
   paused: false,
   pausedSelectAt: -Infinity,
+  pauseResting: false,
   pending: /** @type {null | { action: any, until: number }} */ (null),
+  // The last cell chosen, so a confirm can keep it marked.
+  chosen: /** @type {null | { row: number, cell: number }} */ (null),
   choices: 0,
   // Bumped by every stop, so timers and starts from an earlier session can tell.
   session: 0,
@@ -98,9 +114,11 @@ const state = {
   // Breaths that crossed the line but were held back (too big, talking, unclear picture).
   blocked: /** @type {number[]} */ ([]),
   blockedNote: /** @type {null | { text: string, until: number }} */ (null),
+  blockedTimer: 0,
   switchState: 'off',
   setup: { phase: 'frame', peaks: /** @type {number[]} */ ([]), lastHint: '', lastSpokenAt: 0, hintTimer: 0, awaitingPeak: false },
   drill: /** @type {any} */ (null),
+  drillDoneAt: 0,
   signalView: false,
 };
 
@@ -159,12 +177,16 @@ const signal = createSignal({
       boardSelect(e.t, e.source, e.peak);
     } else if (state.screen === 'practice') {
       // After a drill, the switch itself goes back to the board (no hands needed).
-      if (!state.drill?.timer && $('cue').dataset.state === 'done') enterBoard();
-      else drillSelect(e.t);
+      // (A breath detected just after the drill ended still belongs to the drill, so wait a moment.)
+      if (!state.drill?.timer && $('cue').dataset.state === 'done') {
+        if (Date.now() - state.drillDoneAt > DRILL_LATE_MS) enterBoard();
+      } else drillSelect(e.t);
     }
     else if (state.screen === 'setup' && state.setup.phase === 'calib') {
       state.setup.awaitingPeak = true;
       calibTick();
+    } else if (state.screen === 'setup' && state.setup.phase === 'done') {
+      enterBoard(); // "All set" is showing: a breath now goes straight to the board
     }
   },
   onSwitch(ev) {
@@ -176,8 +198,9 @@ const signal = createSignal({
       if (state.switchState !== 'paused') {
         const why = { talking: 'Talking · switch held', 'too-big': 'Big movement · ignored' }[ev.reason] ?? 'Picture unclear · switch held';
         setSwitchStatus('blocked', why);
+        const mine = ++state.blockedTimer;
         setTimeout(() => {
-          if (state.switchState === 'blocked' && !signal.talking) setSwitchStatus('ready', readyText());
+          if (mine === state.blockedTimer && state.switchState === 'blocked' && !signal.talking) setSwitchStatus('ready', readyText());
         }, 3000);
       }
     } else if (ev.type === 'gestureEnd' && state.screen === 'setup' && state.setup.phase === 'calib' && state.setup.awaitingPeak) {
@@ -273,8 +296,13 @@ async function stopAll(errorText) {
   state.choices = 0;
   undo = createUndo();
   showSaid(null);
+  state.sinceSaid = 0;
   scanner.pause();
   stopDrill();
+  endConfirm();
+  // Leave the board at once: shutting the SDK down can take a moment.
+  show('start');
+  setSwitchStatus('off', 'Turning off…');
   await signal.stop();
   $('preview').srcObject?.getTracks?.().forEach((t) => t.stop());
   $('preview').srcObject = null;
@@ -287,8 +315,7 @@ async function stopAll(errorText) {
   setCamera(false);
   setSwitchStatus('off', 'Switch off');
   state.paused = false;
-  state.pending = null;
-  showBanner(null);
+  endConfirm();
   toggleSignalView(false);
   if (state.settingsOpen) $('settings').close();
   show('start');
@@ -457,7 +484,7 @@ function finishCalibration(skipped) {
     () => {
       if (state.session === session && state.screen === 'setup') enterBoard();
     },
-    skipped ? 400 : 3000,
+    skipped ? 400 : 1500,
   );
 }
 
@@ -541,14 +568,14 @@ function enterBoard() {
   show('board');
   updateBoardCam();
   state.paused = false;
-  state.pending = null;
+  endConfirm();
   state.lastChoiceAt = Date.now();
   $('screen-board').classList.remove('paused');
   if (state.switchState === 'paused') setSwitchStatus('ready', readyText());
   showBanner(null);
   renderBoard(true);
   scanner.setStepMs(settings.stepMs);
-  scanner.start(Date.now());
+  scanner.start(Date.now(), true);
   renderHighlight();
   updateFoot();
 }
@@ -661,6 +688,11 @@ function renderHighlight() {
     $('step-hint').textContent = state.paused ? 'Paused' : 'On hold while Settings is open';
     return;
   }
+  if (state.pending) {
+    // The board is frozen on the control waiting for its second breath.
+    $('step-hint').textContent = camera ? 'Breathe again to confirm, or wait' : 'Press again to confirm, or wait';
+    return;
+  }
   const hl = scanner.current();
   const rowEl = rowElAt(hl.row);
   rowEl?.classList.add('on');
@@ -714,7 +746,7 @@ function resumeBoard(now) {
   state.paused = false;
   state.lastChoiceAt = now;
   $('screen-board').classList.remove('paused');
-  scanner.resume(now);
+  scanner.resume(now, true);
   showBanner(null);
   setSwitchStatus('ready', readyText());
   beep(660, 120);
@@ -726,26 +758,34 @@ function boardSelect(t, source, peak) {
   const now = Date.now();
   // A second breath confirms Clear or Stop camera.
   if (state.pending) {
+    // The scanner is frozen while a confirm waits, so any breath now is the second one.
     const pending = state.pending;
-    state.pending = null;
-    showBanner(null);
+    endConfirm();
     if (now <= pending.until) {
       beep(880, 140);
       perform(pending.action, true);
-      return;
     }
+    restartScan(now);
+    return;
   }
   if (state.paused) {
-    if (t - state.pausedSelectAt <= settings.resumeMs) {
+    if (now - state.pausedSelectAt <= settings.resumeMs + CONFIRM_GRACE_MS) {
       resumeBoard(now);
     } else {
-      state.pausedSelectAt = t;
+      state.pausedSelectAt = now;
       const within = secs(settings.resumeMs);
       showBanner(
         signal.mode === 'camera' ? `One more breath within ${within} to carry on.` : `Press Space once more within ${within} to carry on.`,
         settings.resumeMs,
       );
       beep(440, 80);
+      // No second breath in time: back to the plain pause message, and start over.
+      setTimeout(() => {
+        if (state.paused && state.pausedSelectAt === now) {
+          state.pausedSelectAt = -Infinity;
+          showPauseBanner();
+        }
+      }, settings.resumeMs + CONFIRM_GRACE_MS);
     }
     return;
   }
@@ -764,6 +804,7 @@ function boardSelect(t, source, peak) {
 function choose(row, cell) {
   const item = state.rows[row]?.[cell];
   if (!item) return;
+  state.chosen = { row, cell };
   const el = cellAt(row, cell);
   if (el) {
     el.classList.remove('chosen');
@@ -783,18 +824,7 @@ function perform(action, confirmed) {
   const now = Date.now();
   const before = state.text;
   if (action.confirm && !confirmed && !(action.type === 'clear' && !state.text)) {
-    const what = action.type === 'stop' ? (signal.mode === 'camera' ? 'turn off the camera' : 'stop') : 'clear the message';
-    const again = signal.mode === 'camera' ? 'Breathe again' : 'Press Space again';
-    const windowMs = settings.confirmMs;
-    state.pending = { action, until: now + windowMs };
-    beep(440, 160);
-    showBanner(`${again} within ${secs(windowMs)} to ${what}.`, windowMs);
-    setTimeout(() => {
-      if (state.pending?.action === action) {
-        state.pending = null;
-        showBanner(null);
-      }
-    }, windowMs + 100);
+    askConfirm(action, now);
     return;
   }
   switch (action.type) {
@@ -859,6 +889,46 @@ function perform(action, confirmed) {
   renderBoard(false, true);
 }
 
+/**
+ * Clear and Stop need a second breath. The scanner stops on the chosen control until the
+ * second breath comes or the window ends, so a late second breath can't pick something else.
+ */
+function askConfirm(action, now) {
+  const what = action.type === 'stop' ? (signal.mode === 'camera' ? 'turn off the camera' : 'stop') : 'clear the message';
+  const again = signal.mode === 'camera' ? 'Breathe again' : 'Press Space again';
+  const windowMs = settings.confirmMs;
+  const pending = { action, until: now + windowMs + CONFIRM_GRACE_MS };
+  state.pending = pending;
+  scanner.pause();
+  $('screen-board').classList.add('confirming');
+  const at = state.chosen;
+  if (at) cellAt(at.row, at.cell)?.classList.add('confirm');
+  beep(440, 160);
+  showBanner(`${again} within ${secs(windowMs)} to ${what}. Or wait, and nothing changes.`, windowMs);
+  renderHighlight();
+  setTimeout(() => {
+    if (state.pending !== pending) return;
+    endConfirm();
+    announce('Cancelled');
+    restartScan(Date.now());
+  }, windowMs + CONFIRM_GRACE_MS);
+}
+
+/** Drop a waiting confirm and its on-screen marks (does not restart the scanner). */
+function endConfirm() {
+  state.pending = null;
+  $('screen-board').classList.remove('confirming');
+  for (const el of document.querySelectorAll('.cell.confirm')) el.classList.remove('confirm');
+  showBanner(null);
+}
+
+/** Start scanning again from the top, if the board is live. */
+function restartScan(now) {
+  if (state.screen !== 'board' || state.paused || state.settingsOpen || state.pending) return;
+  scanner.start(now, true);
+  renderHighlight();
+}
+
 /** @param {boolean} resting  paused by itself after a long time with no choice */
 function pauseBoard(resting) {
   state.paused = true;
@@ -869,8 +939,13 @@ function pauseBoard(resting) {
   beep(330, 200);
   const camera = signal.mode === 'camera';
   setSwitchStatus('paused', camera ? 'Paused · two breaths to carry on' : 'Paused · press Space twice');
-  const how = camera ? `Two breaths within ${secs(settings.resumeMs)}` : `Press Space twice within ${secs(settings.resumeMs)}`;
-  showBanner(`${resting ? 'Resting after a quiet while.' : 'Switch paused.'} ${how} to carry on (or click).`);
+  state.pauseResting = resting;
+  showPauseBanner();
+}
+
+function showPauseBanner() {
+  const how = signal.mode === 'camera' ? `Two breaths within ${secs(settings.resumeMs)}` : `Press Space twice within ${secs(settings.resumeMs)}`;
+  showBanner(`${state.pauseResting ? 'Resting after a quiet while.' : 'Switch paused.'} ${how} to carry on (or click).`);
 }
 
 // Three rising notes, always played (even with tones off): it is how the person
@@ -929,14 +1004,16 @@ function drillTick() {
     cue.dataset.state = 'idle';
     $('cue-text').textContent = 'Wait…';
   }
-  if (now >= d.end) finishDrill();
+  if (now >= d.end + DRILL_LATE_MS) finishDrill();
 }
 
 function drillSelect(t) {
   const d = state.drill;
   if (!d?.timer) return;
   d.selects.push(t);
-  if ($('cue').dataset.state === 'now' && !d.hit) {
+  // Judge by when the breath crossed the line, not when it was detected.
+  const p = d.prompts[d.next - 1];
+  if (p != null && t >= p && t <= p + DRILL_WINDOW_MS && !d.hit) {
     d.hit = true;
     $('cue').dataset.state = 'hit';
     $('cue-text').textContent = 'Got it';
@@ -947,6 +1024,7 @@ function drillSelect(t) {
 function finishDrill() {
   const d = state.drill;
   stopDrill();
+  state.drillDoneAt = Date.now();
   const r = scoreDrill(d.prompts, d.selects, { windowMs: DRILL_WINDOW_MS, end: d.end });
   $('cue').dataset.state = 'done';
   $('cue-text').textContent = `${r.hits} / ${r.prompts}`;
@@ -999,6 +1077,14 @@ function stopDrill() {
 
 // ---------- settings ----------
 function openSettings() {
+  if (state.pending) endConfirm();
+  if (state.screen === 'practice' && state.drill?.timer) {
+    // The drill would keep prompting behind the dialog and score breaths it never saw.
+    stopDrill();
+    $('cue').dataset.state = 'idle';
+    $('cue-text').textContent = 'Stopped';
+    $('drill-progress').textContent = 'Drill stopped for Settings. Start it again when ready.';
+  }
   state.settingsOpen = true;
   if (state.screen === 'board' && !state.paused) {
     scanner.pause();
@@ -1061,6 +1147,8 @@ function bindSettings() {
   });
   $('settings').addEventListener('close', () => {
     state.settingsOpen = false;
+    state.lastChoiceAt = Date.now(); // time in Settings is not idle time
+
     if (state.screen === 'board') {
       renderBoard(true, true);
       if (!state.paused) scanner.start(Date.now(), true);
@@ -1195,13 +1283,13 @@ $('btn-signal').addEventListener('click', () => toggleSignalView());
 for (const id of ['grid', 'controls']) {
   $(id).addEventListener('click', (e) => {
     const el = e.target.closest('.cell');
-    if (!el || breathOnly()) return;
+    if (!el) return;
     if (state.paused) {
       // A helper can carry on with a click or tap (Pause must be undoable without the switch).
       resumeBoard(Date.now());
       return;
     }
-    if (state.settingsOpen) return;
+    if (breathOnly() || state.settingsOpen) return;
     countChoice('click');
     showTrigger('click');
     state.sinceSaid++;
@@ -1209,14 +1297,10 @@ for (const id of ['grid', 'controls']) {
     const c = Number(el.dataset.c);
     const item = state.rows[r]?.[c];
     const confirming = state.pending && state.pending.action.type === item?.action.type;
-    state.pending = null;
-    showBanner(null);
+    if (state.pending) endConfirm();
     if (confirming) perform(item.action, true);
     else choose(r, c);
-    if (state.screen === 'board' && !state.paused) {
-      scanner.start(Date.now(), true);
-      renderHighlight();
-    }
+    restartScan(Date.now());
   });
 }
 $('btn-signal-close').addEventListener('click', () => toggleSignalView(false));

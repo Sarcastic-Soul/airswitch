@@ -173,6 +173,10 @@ button:disabled { opacity: 0.4; cursor: default; }
 .side:has(.controls.on) .ctrl-head .num::after { content: ' ▸'; }
 .foot-note { color: var(--soft); }
 .board.paused .grid, .board.paused .side { opacity: 0.45; }
+/* Waiting for a confirm breath: everything but the chosen control steps back. */
+.board.confirming .cell:not(.confirm) { opacity: 0.35; }
+.cell.confirm { background: var(--accent); color: var(--accent-ink); outline: 5px solid var(--danger); outline-offset: -5px; opacity: 1; }
+.controls .cell.confirm.danger { color: var(--accent-ink); }
 .foot .chip { background: var(--ink); color: var(--bg); padding: 3px 10px; font-weight: 600; }
 .facts li.caution { border-bottom: 0; }
 .facts li.caution i { color: var(--danger); }

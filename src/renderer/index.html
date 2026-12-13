@@ -158,14 +158,14 @@
       <form method="dialog">
         <h2 id="settings-title">Settings</h2>
         <label class="field">Scan speed: <output id="out-step">1.5</output> s per step
-          <input type="range" id="set-step" min="0.8" max="6" step="0.1" value="1.5" /></label>
+          <input type="range" id="set-step" min="1.2" max="6" step="0.1" value="1.5" /></label>
         <label class="field cam-only">Sensitivity: <output id="out-ratio">3.5</output>
           <input type="range" id="set-ratio" min="2" max="6" step="0.25" value="3.5" />
           <span class="note">Lower is easier to trigger; higher ignores more sighs. A breath must rise this many times faster than normal breathing.</span></label>
         <label class="field">Time for a second breath to confirm Clear or Stop: <output id="out-confirm">4</output> s
-          <input type="range" id="set-confirm" min="2" max="10" step="1" value="4" /></label>
+          <input type="range" id="set-confirm" min="2" max="10" step="1" value="6" /></label>
         <label class="field">Time for the second breath to carry on after Pause: <output id="out-resume">3</output> s
-          <input type="range" id="set-resume" min="2" max="10" step="1" value="3" /></label>
+          <input type="range" id="set-resume" min="2" max="10" step="1" value="5" /></label>
         <label class="field">The person's own phrases, one per line (up to 5). They get their own row that speaks at once.
           <textarea id="set-myphrases" rows="3" placeholder="Where is Priya?&#10;Turn the TV on, please."></textarea></label>
         <label class="field cam-only">Camera picture

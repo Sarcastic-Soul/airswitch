@@ -14,6 +14,8 @@ function pickVoice() {
 
 // Until when a message (the person's own words) is being said. Read-out of the
 // highlight never talks over it.
+/** The person's latest message, being spoken. */
+let current = null;
 let messageUntil = 0;
 
 /**
@@ -35,7 +37,13 @@ export async function speak(text, { rate = 1, readout = false } = {}) {
     const v = pickVoice();
     if (v) u.voice = v;
     u.rate = rate;
-    if (!readout) u.onend = () => (messageUntil = Date.now() + 300);
+    if (!readout) {
+      current = u;
+      // cancel() can fire 'end' on the old message; only the latest one may end the guard.
+      u.onend = () => {
+        if (current === u) messageUntil = Date.now() + 300;
+      };
+    }
     window.speechSynthesis.speak(u);
     return 'page';
   }
